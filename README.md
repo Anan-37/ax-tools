@@ -1,2 +1,42 @@
-# ax-tools
-macOS 读/找/点任意 App 界面元素的小工具：一个 Swift 二进制、无依赖，能读抖音/ChatGPT 这类 WebView 界面并物理点击，点完自动验证页面变化。适合让 agent 看懂并操作 App。
+# ax
+
+macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。一个二进制，无依赖（Swift 编译，系统框架即可）。
+
+适合让 agent / 脚本「看懂」App 界面并操作它——尤其是抖音、ChatGPT 这类 WebView 界面（AppleScript 读不进去）。
+
+## 用法
+
+```bash
+./ax <App>              # 读当前窗口的文本（每行文本，菜单除外）
+./ax <App> --refs       # 读 JSON：每项带 ref、role、文本、坐标
+./ax find <App> <名字>  # 按名字/角色找元素，输出 ref
+./ax click <App> <ref|名字> [--verify] [--no-restore]
+./ax click-at <App> <x> <y> [--verify]
+```
+
+- `App` 用显示名，如 `抖音`、`ChatGPT`
+- `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
+- `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
+- `--no-restore` 不恢复光标
+- 需要系统「辅助功能」权限：系统设置 → 隐私与安全性 → 辅助功能（终端/运行它的 App）
+
+## 编译
+
+```bash
+swiftc -O ax.swift -o ax
+```
+
+没有 Xcode 也能编译（只装命令行工具即可）。
+
+## 示例
+
+```bash
+./ax 抖音                                  # 看当前页面文本
+./ax find 抖音 推荐                        # 找到「推荐」链接的 ref
+./ax click 抖音 推荐 --verify              # 点击并确认页面切换
+./ax click-at 抖音 301 210 --verify        # 按坐标点击
+```
+
+## 许可
+
+个人自用。
