@@ -3,7 +3,7 @@
 // 找：./ax find <App> <名字> [--role AXLink]   → 输出匹配元素的 ref/bounds。
 // 点：./ax click <App> <ref|名字> [--no-restore] → 物理点击元素中心（CGEvent），默认点完把光标挪回原处。
 // 坐标点：./ax click-at <App> <x> <y> [--no-restore] [--double] [--right]
-// 纯鼠标（不需要 App）：./ax pos | ./ax move <x> <y> | ./ax drag <x1> <y1> <x2> <y2> | ./ax scroll <dy> [--at <x> <y>] | ./ax shot [<path>]
+// 纯鼠标（不需要 App）：./ax pos | ./ax move <x> <y> | ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] | ./ax scroll <dy> [--at <x> <y>] | ./ax shot [<path>] | ./ax scale
 // 双击/右键：./ax click-at <App> <x> <y> --double / --right
 // 说明：物理点击对 WebView（抖音等）有效；AXPress 不一定触发导航。坐标是全局屏幕坐标。
 // 需要：系统设置 > 隐私与安全性 > 辅助功能 给运行它的程序权限。
@@ -28,15 +28,17 @@ if let first = argv.first, first == "-h" || first == "--help" {
 用法:
   ./ax <App> [--refs|--menus|--limit N]              读文本 / 可点元素
   ./ax find <App> <名字> [--role AXLink]             找元素
-  ./ax click <App> <ref|名字> [--verify] [--no-restore]
-  ./ax click-at <App> <x> <y> [--verify] [--double] [--right]
+  ./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
+  ./ax click-at <App> <x> <y> [--verify [--wait ms]] [--double] [--right] [--json]
+  ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify]
+  ./ax scale                                      # 主屏逻辑尺寸/缩放比/像素尺寸
   ./ax pos | move <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <dy> [--at <x> <y>] | shot [<path>]
 """)
     exit(0)
 }
 
 // 纯鼠标命令：不需要 App，直接执行
-let appFreeCommands = ["pos", "move", "drag", "scroll", "shot"]
+let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale"]
 if let first = argv.first, appFreeCommands.contains(first) {
     runAppFree(first, Array(argv.dropFirst(1)))
 }
@@ -55,7 +57,16 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         return CGFloat(d)
     }
     func moveCursor(_ p: CGPoint) { CGWarpMouseCursorPosition(p) }
-    func dragMouse(_ a: CGPoint, _ b: CGPoint) {
+    func takeScreenshot(_ path: String) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", path]
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+    func dragMouse(_ a: CGPoint, _ b: CGPoint, restore: Bool) {
+        let p0 = CGEvent(source: nil)?.location ?? .zero
         moveCursor(a)
         usleep(80_000)
         postEvent(.leftMouseDown, a)
@@ -67,6 +78,7 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
             usleep(20_000)
         }
         postEvent(.leftMouseUp, b)
+        if restore { usleep(120_000); moveCursor(p0) }
     }
     switch cmd {
     case "pos":
@@ -76,8 +88,31 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         guard args.count >= 2 else { fail("用法: ./ax move <x> <y>") }
         moveCursor(CGPoint(x: num(args[0]), y: num(args[1])))
     case "drag":
-        guard args.count >= 4 else { fail("用法: ./ax drag <x1> <y1> <x2> <y2>") }
-        dragMouse(CGPoint(x: num(args[0]), y: num(args[1])), CGPoint(x: num(args[2]), y: num(args[3])))
+        var nums: [Double] = []
+        var nrestore = true
+        var nverify = false
+        for a in args {
+            if a == "--no-restore" { nrestore = false }
+            else if a == "--verify" { nverify = true }
+            else if let d = Double(a) { nums.append(d) }
+            else { fail("drag 参数不是数字：\(a)") }
+        }
+        guard nums.count >= 4 else { fail("用法: ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify]") }
+        let a0 = CGPoint(x: nums[0], y: nums[1])
+        let b0 = CGPoint(x: nums[2], y: nums[3])
+        var beforeData: Data? = nil
+        if nverify {
+            guard takeScreenshot("/tmp/ax-verify-before.png") else { fail("截图失败（drag --verify 需要屏幕录制权限）") }
+            beforeData = try? Data(contentsOf: URL(fileURLWithPath: "/tmp/ax-verify-before.png"))
+        }
+        dragMouse(a0, b0, restore: nrestore)
+        if nverify {
+            usleep(500_000)
+            guard takeScreenshot("/tmp/ax-verify-after.png") else { fail("截图失败") }
+            let afterData = try? Data(contentsOf: URL(fileURLWithPath: "/tmp/ax-verify-after.png"))
+            let changed = beforeData != afterData
+            print("{\"changed\":\(changed ? "true" : "false")}")
+        }
     case "scroll":
         guard args.count >= 1 else { fail("用法: ./ax scroll <dy> [--at <x> <y>]") }
         guard let dy = Int32(args[0]) else { fail("滚轮步长不是数字：\(args[0])（负数向下）") }
@@ -91,6 +126,10 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
             fail("创建滚轮事件失败")
         }
         e.post(tap: .cghidEventTap)
+    case "scale":
+        let f = NSScreen.main?.frame.size ?? .zero
+        let s = NSScreen.main?.backingScaleFactor ?? 1.0
+        print("logical \(Int(f.width))x\(Int(f.height)) scale \(s) pixel \(Int(f.width * s))x\(Int(f.height * s))")
     case "shot":
         let path = args.count >= 1 ? args[0] : "/tmp/ax-shot.png"
         let p = Process()
@@ -127,6 +166,8 @@ var verify = false
 var doubleClick = false
 var rightClick = false
 var roleFilter: String? = nil
+var jsonOnly = false
+var verifyWaitMs = 800
 var target: String? = nil
 var clickX: Double? = nil
 var clickY: Double? = nil
@@ -140,6 +181,9 @@ while k < rest.count {
     case "--verify": verify = true
     case "--double": doubleClick = true
     case "--right": rightClick = true
+    case "--json": jsonOnly = true
+    case "--wait":
+        if k + 1 < rest.count, let n = Int(rest[k + 1]) { verifyWaitMs = n; k += 1 }
     case "--limit":
         if k + 1 < rest.count, let n = Int(rest[k + 1]) { limit = n; k += 1 }
     case "--role":
@@ -281,8 +325,8 @@ func collectTexts() -> [String] {
     return out
 }
 
-func verifyChange(before: [String]) {
-    usleep(800_000)
+func verifyChange(before: [String], waitMs: Int = 800) {
+    usleep(UInt32(max(0, waitMs)) * 1000)
     let after = collectTexts()
     let changed = before != after
     let added = after.filter { !before.contains($0) }.prefix(5).map(esc)
@@ -298,7 +342,7 @@ func findItems(name: String, role: String?) -> [Item] {
     }
 }
 
-func physicalClick(x: Double, y: Double, restore: Bool, button: CGMouseButton = .left, double: Bool = false) {
+func physicalClick(x: Double, y: Double, restore: Bool, button: CGMouseButton = .left, double: Bool = false, quiet: Bool = false) {
     let p0 = CGEvent(source: nil)!.location
     let pt = CGPoint(x: x, y: y)
     CGWarpMouseCursorPosition(pt)
@@ -318,7 +362,9 @@ func physicalClick(x: Double, y: Double, restore: Bool, button: CGMouseButton = 
         usleep(80000)
     }
     let p1 = CGEvent(source: nil)!.location
-    print("clicked (\(x),\(y))\(double ? " x2" : "") pointer \(p0.x),\(p0.y) -> \(restore ? "restored" : "moved") \(p1.x),\(p1.y)")
+    if !quiet {
+        print("clicked (\(x),\(y))\(double ? " x2" : "") pointer \(p0.x),\(p0.y) -> \(restore ? "restored" : "moved") \(p1.x),\(p1.y)")
+    }
 }
 
 switch mode {
@@ -344,14 +390,17 @@ case "click":
     }
     guard let it = hit else { fail("没找到要点的元素：\(t)") }
     let before = verify ? collectTexts() : []
-    physicalClick(x: it.x + it.w / 2, y: it.y + it.h / 2, restore: restorePointer)
+    physicalClick(x: it.x + it.w / 2, y: it.y + it.h / 2, restore: restorePointer, quiet: jsonOnly)
     print(itemJSON(it))
-    if verify { verifyChange(before: before) }
+    if verify { verifyChange(before: before, waitMs: verifyWaitMs) }
 case "click-at":
     guard let x = clickX, let y = clickY else { fail("用法: ./ax click-at <App> <x> <y>") }
     let before = verify ? collectTexts() : []
-    physicalClick(x: x, y: y, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick)
-    if verify { verifyChange(before: before) }
+    physicalClick(x: x, y: y, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick, quiet: jsonOnly)
+    if jsonOnly {
+        print("{\"clicked\":true,\"x\":\(x),\"y\":\(y),\"double\":\(doubleClick ? "true" : "false"),\"right\":\(rightClick ? "true" : "false")}")
+    }
+    if verify { verifyChange(before: before, waitMs: verifyWaitMs) }
 default:
     fail("未知命令")
 }

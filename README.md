@@ -12,21 +12,25 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax <App> --menus      # 连菜单栏一起读
 ./ax <App> --limit 500  # 最多收集 500 个可点元素（默认 3000）
 ./ax find <App> <名字> [--role AXLink]   # 按名字/角色找元素，输出 ref
-./ax click <App> <ref|名字> [--verify] [--no-restore]
-./ax click-at <App> <x> <y> [--verify] [--double] [--right]
+./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
+./ax click-at <App> <x> <y> [--verify [--wait ms]] [--double] [--right] [--json]
 ./ax pos                          # 打印光标坐标
 ./ax move <x> <y>                 # 移动光标
-./ax drag <x1> <y1> <x2> <y2>     # 从 A 拖到 B（会真的拖动，不恢复光标）
+./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify]   # 从 A 拖到 B，默认拖完光标回原处
 ./ax scroll <dy> [--at <x> <y>]   # 滚轮，负数向下；不加 --at 就滚在光标位置
 ./ax shot [<path>]                # 截全屏（默认 /tmp/ax-shot.png）
+./ax scale                        # 主屏逻辑尺寸 / 缩放比 / 像素尺寸（截图坐标换算用）
 ./ax -h                           # 用法一览
 ```
 
 - `App` 用显示名，如 `抖音`、`ChatGPT`
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
 - `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
-- `--no-restore` 不恢复光标
+- `--no-restore` 不恢复光标（`click` / `drag` 都支持）
+- `--json` 只输出一行 JSON（`click` 输出元素 JSON，`click-at` 输出点击结果 JSON），便于脚本解析
+- `--wait ms` 配合 `--verify`：点完等多少毫秒再重读，默认 800
 - `--double` / `--right` 只在 `click-at` 生效：双击 / 右键
+- `drag --verify` 用「拖前/拖后截图像素对比」判断有没有变化，是近似值
 - 权限：读和点要「辅助功能」；`pos/move/drag/scroll` 要「输入监控」或「辅助功能」（系统设置 → 隐私与安全性）；`shot` 要「屏幕录制」
 
 ## 已知情况
@@ -34,6 +38,7 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 - 只输出一行 `AXApplication :: <名字>`、没有窗口内容时，多半是那个窗口被最小化了，AX 不暴露最小化窗口；先点开窗口再读。
 - `click-at`、`drag`、`scroll` 动的是**真实鼠标**：点错/拖错地方会真的生效，按坐标操作前先确认位置。
 - FlClash 这类 Flutter 应用不向辅助功能暴露控件（`--refs` 为空），只能按坐标点。
+- Retina 屏上 ax 用的是逻辑点（如 1470x956），截图是物理像素（如 2940x1912）：要按截图上量到的像素点，先 `./ax scale` 拿缩放比（一般是 2）再除。
 - 浏览器里读得到网页元素（`./ax Safari`），读不到「网页外面」的系统界面。
 
 ## 编译
