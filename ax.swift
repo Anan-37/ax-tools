@@ -68,9 +68,26 @@ guard AXIsProcessTrusted() else {
     fail("没有辅助功能权限：系统设置 > 隐私与安全性 > 辅助功能，把运行它的程序（bash/终端/DSH）加进去")
 }
 
-guard let app = NSWorkspace.shared.runningApplications.first(where: {
-    ($0.localizedName ?? "") == appName || ($0.bundleIdentifier ?? "").contains(appName)
-}) else {
+// 进程匹配：优先 bundle id 精确匹配，再按显示名精确/包含匹配；排除自动填充、沙盒代理等辅助进程
+let isAuxiliary = { (a: NSRunningApplication) -> Bool in
+    let name = a.localizedName ?? ""
+    let bid = (a.bundleIdentifier ?? "").lowercased()
+    for bad in [".helper", ".appex", "findersync", "safariplatformsupport", "sandboxbroker",
+                "webcontent", "webkit.networking", "webkit.gpu", "openandsavepanelservice",
+                "quicklookuiservice", "xpcservice"] {
+        if bid.contains(bad) { return true }
+    }
+    if name.contains("自动填充") || name.contains("AutoFill") || name.contains("FinderSync") { return true }
+    return false
+}
+let appCandidates = NSWorkspace.shared.runningApplications.filter { !isAuxiliary($0) }
+let wantedLower = appName.lowercased()
+guard let app = appCandidates.first(where: { ($0.bundleIdentifier ?? "") == appName })
+    ?? appCandidates.first(where: { ($0.localizedName ?? "") == appName })
+    ?? appCandidates.first(where: { ($0.bundleIdentifier ?? "").lowercased() == "com.apple." + wantedLower })
+    ?? appCandidates.first(where: { ($0.localizedName ?? "").lowercased().contains(wantedLower) })
+    ?? appCandidates.first(where: { ($0.bundleIdentifier ?? "").lowercased().contains(wantedLower) })
+else {
     fail("没找到正在运行的 App：\(appName)（用 App 的显示名，比如「抖音」「ChatGPT」）")
 }
 

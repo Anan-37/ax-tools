@@ -2,12 +2,12 @@
 
 macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。一个二进制，无依赖（Swift 编译，系统框架即可）。
 
-适合让 agent / 脚本「看懂」App 界面并操作它——尤其是抖音、ChatGPT 这类 WebView 界面（AppleScript 读不进去）。
+适合让 agent / 脚本「看懂」App 界面并操作它——尤其是抖音、ChatGPT 这类 WebView 界面（AppleScript 读不进去），浏览器里的网页元素也能读（`./ax Safari`）。
 
 ## 用法
 
 ```bash
-./ax <App>              # 读当前窗口的文本（每行文本，菜单除外）
+./ax <App>              # 读当前窗口的文本（每行文本，菜单除外），浏览器则读当前网页
 ./ax <App> --refs       # 读 JSON：每项带 ref、role、文本、坐标
 ./ax find <App> <名字>  # 按名字/角色找元素，输出 ref
 ./ax click <App> <ref|名字> [--verify] [--no-restore]
@@ -19,6 +19,10 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 - `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
 - `--no-restore` 不恢复光标
 - 需要系统「辅助功能」权限：系统设置 → 隐私与安全性 → 辅助功能（终端/运行它的 App）
+
+## 已知情况
+
+- 只输出一行 `AXApplication :: <名字>`、没有窗口内容时，多半是那个窗口被最小化了，AX 不暴露最小化窗口；先点开窗口再读。
 
 ## 编译
 
