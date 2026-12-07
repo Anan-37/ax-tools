@@ -7,7 +7,7 @@
 // 双击/右键：./ax click-at <App> <x> <y> --double / --right
 // 说明：物理点击对 WebView（抖音等）有效；AXPress 不一定触发导航。坐标是全局屏幕坐标。
 // 需要：系统设置 > 隐私与安全性 > 辅助功能 给运行它的程序权限。
-// 编译：swiftc -O tools/ax.swift -o tools/ax
+// 编译：./build.sh（或 swiftc -O ax.swift -o ax）
 
 import Cocoa
 import ApplicationServices
@@ -19,7 +19,20 @@ func fail(_ msg: String) -> Never {
 
 var argv = Array(CommandLine.arguments.dropFirst())
 guard !argv.isEmpty else {
-    fail("用法: ./ax <App> [--refs|--menus|--limit N] | ./ax find <App> <名字> | ./ax click <App> <ref|名字> | ./ax click-at <App> <x> <y>")
+    fail("用法: ./ax <App> [--refs|--menus|--limit N] | ./ax find <App> <名字> | ./ax click <App> <ref|名字> | ./ax click-at <App> <x> <y> | ./ax pos|move|drag|scroll|shot（-h 看全部）")
+}
+
+// -h / --help
+if let first = argv.first, first == "-h" || first == "--help" {
+    print("""
+用法:
+  ./ax <App> [--refs|--menus|--limit N]              读文本 / 可点元素
+  ./ax find <App> <名字> [--role AXLink]             找元素
+  ./ax click <App> <ref|名字> [--verify] [--no-restore]
+  ./ax click-at <App> <x> <y> [--verify] [--double] [--right]
+  ./ax pos | move <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <dy> [--at <x> <y>] | shot [<path>]
+""")
+    exit(0)
 }
 
 // 纯鼠标命令：不需要 App，直接执行
@@ -67,15 +80,14 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         dragMouse(CGPoint(x: num(args[0]), y: num(args[1])), CGPoint(x: num(args[2]), y: num(args[3])))
     case "scroll":
         guard args.count >= 1 else { fail("用法: ./ax scroll <dy> [--at <x> <y>]") }
+        guard let dy = Int32(args[0]) else { fail("滚轮步长不是数字：\(args[0])（负数向下）") }
         var at: CGPoint? = nil
-        var i = 1
-        if i + 1 < args.count, args[i] == "--at", let x = Double(args[i+1]) { at = CGPoint(x: x, y: 0); i += 2 }
-        // 简化：--at x y
-        if args.contains("--at"), let idx = args.firstIndex(of: "--at"), idx + 2 < args.count {
-            at = CGPoint(x: num(args[idx+1]), y: num(args[idx+2]))
+        if let idx = args.firstIndex(of: "--at") {
+            guard idx + 2 < args.count else { fail("--at 需要 x y 两个坐标") }
+            at = CGPoint(x: num(args[idx + 1]), y: num(args[idx + 2]))
         }
         if let p = at { moveCursor(p); usleep(60_000) }
-        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(args[0]) ?? 0, wheel2: 0, wheel3: 0) else {
+        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0) else {
             fail("创建滚轮事件失败")
         }
         e.post(tap: .cghidEventTap)
@@ -84,8 +96,9 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         p.arguments = ["-x", path]
-        try? p.run()
+        do { try p.run() } catch { fail("截图失败：\(error.localizedDescription)") }
         p.waitUntilExit()
+        guard p.terminationStatus == 0 else { fail("截图失败（退出码 \(p.terminationStatus)，需要「屏幕录制」权限？）") }
         print(path)
     default:
         fail("未知命令：\(cmd)")
@@ -280,6 +293,7 @@ func verifyChange(before: [String]) {
 func findItems(name: String, role: String?) -> [Item] {
     items.filter {
         (role == nil || $0.role == role!) &&
+        !$0.name.isEmpty &&
         ($0.name == name || $0.name.contains(name) || name.contains($0.name))
     }
 }

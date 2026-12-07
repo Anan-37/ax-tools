@@ -9,25 +9,32 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ```bash
 ./ax <App>              # 读当前窗口的文本（每行文本，菜单除外），浏览器则读当前网页
 ./ax <App> --refs       # 读 JSON：每项带 ref、role、文本、坐标
-./ax find <App> <名字>  # 按名字/角色找元素，输出 ref
+./ax <App> --menus      # 连菜单栏一起读
+./ax <App> --limit 500  # 最多收集 500 个可点元素（默认 3000）
+./ax find <App> <名字> [--role AXLink]   # 按名字/角色找元素，输出 ref
 ./ax click <App> <ref|名字> [--verify] [--no-restore]
 ./ax click-at <App> <x> <y> [--verify] [--double] [--right]
 ./ax pos                          # 打印光标坐标
 ./ax move <x> <y>                 # 移动光标
-./ax drag <x1> <y1> <x2> <y2>     # 从 A 拖到 B
-./ax scroll <dy> [--at <x> <y>]   # 滚轮，负数向下；可选先移动光标
+./ax drag <x1> <y1> <x2> <y2>     # 从 A 拖到 B（会真的拖动，不恢复光标）
+./ax scroll <dy> [--at <x> <y>]   # 滚轮，负数向下；不加 --at 就滚在光标位置
 ./ax shot [<path>]                # 截全屏（默认 /tmp/ax-shot.png）
+./ax -h                           # 用法一览
 ```
 
 - `App` 用显示名，如 `抖音`、`ChatGPT`
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
 - `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
 - `--no-restore` 不恢复光标
-- 需要系统「辅助功能」权限：系统设置 → 隐私与安全性 → 辅助功能（终端/运行它的 App）
+- `--double` / `--right` 只在 `click-at` 生效：双击 / 右键
+- 权限：读和点要「辅助功能」；`pos/move/drag/scroll` 要「输入监控」或「辅助功能」（系统设置 → 隐私与安全性）；`shot` 要「屏幕录制」
 
 ## 已知情况
 
 - 只输出一行 `AXApplication :: <名字>`、没有窗口内容时，多半是那个窗口被最小化了，AX 不暴露最小化窗口；先点开窗口再读。
+- `click-at`、`drag`、`scroll` 动的是**真实鼠标**：点错/拖错地方会真的生效，按坐标操作前先确认位置。
+- FlClash 这类 Flutter 应用不向辅助功能暴露控件（`--refs` 为空），只能按坐标点。
+- 浏览器里读得到网页元素（`./ax Safari`），读不到「网页外面」的系统界面。
 
 ## 编译
 
@@ -44,6 +51,8 @@ swiftc -O ax.swift -o ax
 ./ax find 抖音 推荐                        # 找到「推荐」链接的 ref
 ./ax click 抖音 推荐 --verify              # 点击并确认页面切换
 ./ax click-at 抖音 301 210 --verify        # 按坐标点击
+./ax scroll -600 --at 800 500              # 在指定位置向下滚一屏
+./ax shot /tmp/screen.png                  # 截全屏
 ```
 
 ## 许可
