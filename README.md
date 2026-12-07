@@ -11,7 +11,12 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax <App> --refs       # 读 JSON：每项带 ref、role、文本、坐标
 ./ax find <App> <名字>  # 按名字/角色找元素，输出 ref
 ./ax click <App> <ref|名字> [--verify] [--no-restore]
-./ax click-at <App> <x> <y> [--verify]
+./ax click-at <App> <x> <y> [--verify] [--double] [--right]
+./ax pos                          # 打印光标坐标
+./ax move <x> <y>                 # 移动光标
+./ax drag <x1> <y1> <x2> <y2>     # 从 A 拖到 B
+./ax scroll <dy> [--at <x> <y>]   # 滚轮，负数向下；可选先移动光标
+./ax shot [<path>]                # 截全屏（默认 /tmp/ax-shot.png）
 ```
 
 - `App` 用显示名，如 `抖音`、`ChatGPT`

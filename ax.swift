@@ -2,7 +2,9 @@
 // 读：默认输出文本列表；--refs 输出 JSON（带 ref 编号 + 屏幕坐标）。
 // 找：./ax find <App> <名字> [--role AXLink]   → 输出匹配元素的 ref/bounds。
 // 点：./ax click <App> <ref|名字> [--no-restore] → 物理点击元素中心（CGEvent），默认点完把光标挪回原处。
-// 坐标点：./ax click-at <App> <x> <y> [--no-restore]
+// 坐标点：./ax click-at <App> <x> <y> [--no-restore] [--double] [--right]
+// 纯鼠标（不需要 App）：./ax pos | ./ax move <x> <y> | ./ax drag <x1> <y1> <x2> <y2> | ./ax scroll <dy> [--at <x> <y>] | ./ax shot [<path>]
+// 双击/右键：./ax click-at <App> <x> <y> --double / --right
 // 说明：物理点击对 WebView（抖音等）有效；AXPress 不一定触发导航。坐标是全局屏幕坐标。
 // 需要：系统设置 > 隐私与安全性 > 辅助功能 给运行它的程序权限。
 // 编译：swiftc -O tools/ax.swift -o tools/ax
@@ -18,6 +20,77 @@ func fail(_ msg: String) -> Never {
 var argv = Array(CommandLine.arguments.dropFirst())
 guard !argv.isEmpty else {
     fail("用法: ./ax <App> [--refs|--menus|--limit N] | ./ax find <App> <名字> | ./ax click <App> <ref|名字> | ./ax click-at <App> <x> <y>")
+}
+
+// 纯鼠标命令：不需要 App，直接执行
+let appFreeCommands = ["pos", "move", "drag", "scroll", "shot"]
+if let first = argv.first, appFreeCommands.contains(first) {
+    runAppFree(first, Array(argv.dropFirst(1)))
+}
+
+func postEvent(_ type: CGEventType, _ p: CGPoint, button: CGMouseButton = .left, clicks: Int64 = 1) {
+    guard let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: button) else {
+        fail("创建鼠标事件失败")
+    }
+    e.setIntegerValueField(.mouseEventClickState, value: clicks)
+    e.post(tap: .cghidEventTap)
+}
+
+func runAppFree(_ cmd: String, _ args: [String]) -> Never {
+    func num(_ s: String) -> CGFloat {
+        guard let d = Double(s) else { fail("不是数字：\(s)") }
+        return CGFloat(d)
+    }
+    func moveCursor(_ p: CGPoint) { CGWarpMouseCursorPosition(p) }
+    func dragMouse(_ a: CGPoint, _ b: CGPoint) {
+        moveCursor(a)
+        usleep(80_000)
+        postEvent(.leftMouseDown, a)
+        usleep(60_000)
+        let steps = 12
+        for i in 1...steps {
+            let t = Double(i) / Double(steps)
+            postEvent(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            usleep(20_000)
+        }
+        postEvent(.leftMouseUp, b)
+    }
+    switch cmd {
+    case "pos":
+        let p = CGEvent(source: nil)?.location ?? .zero
+        print("\(Int(p.x)) \(Int(p.y))")
+    case "move":
+        guard args.count >= 2 else { fail("用法: ./ax move <x> <y>") }
+        moveCursor(CGPoint(x: num(args[0]), y: num(args[1])))
+    case "drag":
+        guard args.count >= 4 else { fail("用法: ./ax drag <x1> <y1> <x2> <y2>") }
+        dragMouse(CGPoint(x: num(args[0]), y: num(args[1])), CGPoint(x: num(args[2]), y: num(args[3])))
+    case "scroll":
+        guard args.count >= 1 else { fail("用法: ./ax scroll <dy> [--at <x> <y>]") }
+        var at: CGPoint? = nil
+        var i = 1
+        if i + 1 < args.count, args[i] == "--at", let x = Double(args[i+1]) { at = CGPoint(x: x, y: 0); i += 2 }
+        // 简化：--at x y
+        if args.contains("--at"), let idx = args.firstIndex(of: "--at"), idx + 2 < args.count {
+            at = CGPoint(x: num(args[idx+1]), y: num(args[idx+2]))
+        }
+        if let p = at { moveCursor(p); usleep(60_000) }
+        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(args[0]) ?? 0, wheel2: 0, wheel3: 0) else {
+            fail("创建滚轮事件失败")
+        }
+        e.post(tap: .cghidEventTap)
+    case "shot":
+        let path = args.count >= 1 ? args[0] : "/tmp/ax-shot.png"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", path]
+        try? p.run()
+        p.waitUntilExit()
+        print(path)
+    default:
+        fail("未知命令：\(cmd)")
+    }
+    exit(0)
 }
 
 let subcommands = ["find", "click", "click-at"]
@@ -38,6 +111,8 @@ var limit = 3000
 var refsOnly = false
 var restorePointer = true
 var verify = false
+var doubleClick = false
+var rightClick = false
 var roleFilter: String? = nil
 var target: String? = nil
 var clickX: Double? = nil
@@ -50,6 +125,8 @@ while k < rest.count {
     case "--refs": refsOnly = true
     case "--no-restore": restorePointer = false
     case "--verify": verify = true
+    case "--double": doubleClick = true
+    case "--right": rightClick = true
     case "--limit":
         if k + 1 < rest.count, let n = Int(rest[k + 1]) { limit = n; k += 1 }
     case "--role":
@@ -207,21 +284,27 @@ func findItems(name: String, role: String?) -> [Item] {
     }
 }
 
-func physicalClick(x: Double, y: Double, restore: Bool) {
+func physicalClick(x: Double, y: Double, restore: Bool, button: CGMouseButton = .left, double: Bool = false) {
     let p0 = CGEvent(source: nil)!.location
     let pt = CGPoint(x: x, y: y)
-    let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)!
-    let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)!
-    down.post(tap: .cghidEventTap)
+    CGWarpMouseCursorPosition(pt)
     usleep(60000)
-    up.post(tap: .cghidEventTap)
+    let down: CGEventType = (button == .right) ? .rightMouseDown : .leftMouseDown
+    let up: CGEventType = (button == .right) ? .rightMouseUp : .leftMouseUp
+    let count = double ? 2 : 1
+    for i in 1...count {
+        postEvent(down, pt, button: button, clicks: Int64(i))
+        usleep(30000)
+        postEvent(up, pt, button: button, clicks: Int64(i))
+        if i < count { usleep(80000) }
+    }
     usleep(120000)
     if restore {
         CGWarpMouseCursorPosition(p0)
         usleep(80000)
     }
     let p1 = CGEvent(source: nil)!.location
-    print("clicked (\(x),\(y)) pointer \(p0.x),\(p0.y) -> \(restore ? "restored" : "moved") \(p1.x),\(p1.y)")
+    print("clicked (\(x),\(y))\(double ? " x2" : "") pointer \(p0.x),\(p0.y) -> \(restore ? "restored" : "moved") \(p1.x),\(p1.y)")
 }
 
 switch mode {
@@ -253,7 +336,7 @@ case "click":
 case "click-at":
     guard let x = clickX, let y = clickY else { fail("用法: ./ax click-at <App> <x> <y>") }
     let before = verify ? collectTexts() : []
-    physicalClick(x: x, y: y, restore: restorePointer)
+    physicalClick(x: x, y: y, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick)
     if verify { verifyChange(before: before) }
 default:
     fail("未知命令")
