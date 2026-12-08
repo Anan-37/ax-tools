@@ -33,12 +33,13 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify]
   ./ax scale                                      # 主屏逻辑尺寸/缩放比/像素尺寸
   ./ax pos | move <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <dy> [--at <x> <y>] | shot [<path>]
+  ./ax grid [<path>]                               # 截图并叠加坐标网格（逻辑 100pt/格，标刻度）
 """)
     exit(0)
 }
 
 // 纯鼠标命令：不需要 App，直接执行
-let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale"]
+let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale", "grid"]
 if let first = argv.first, appFreeCommands.contains(first) {
     runAppFree(first, Array(argv.dropFirst(1)))
 }
@@ -130,6 +131,13 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         let f = NSScreen.main?.frame.size ?? .zero
         let s = NSScreen.main?.backingScaleFactor ?? 1.0
         print("logical \(Int(f.width))x\(Int(f.height)) scale \(s) pixel \(Int(f.width * s))x\(Int(f.height * s))")
+    case "grid":
+        let path = args.count >= 1 ? args[0] : "/tmp/ax-grid.png"
+        let raw = "/tmp/ax-grid-raw.png"
+        guard takeScreenshot(raw) else { fail("截图失败（需要屏幕录制权限）") }
+        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        guard let out = drawGrid(raw: raw, out: path, scale: scale) else { fail("画网格失败") }
+        print(out)
     case "shot":
         let path = args.count >= 1 ? args[0] : "/tmp/ax-shot.png"
         let p = Process()
@@ -143,6 +151,47 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         fail("未知命令：\(cmd)")
     }
     exit(0)
+}
+
+/// 截图叠加坐标网格：格距 = 100 逻辑 pt，刻度标逻辑坐标
+func drawGrid(raw: String, out: String, scale: CGFloat) -> String? {
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: raw) as CFURL, nil),
+          let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+    let w = cg.width, h = cg.height
+    let cs = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let step = max(1, Int(100 * scale))
+    ctx.setStrokeColor(CGColor(red: 0.35, green: 1.0, blue: 0.35, alpha: 0.45))
+    ctx.setLineWidth(1)
+    for x in stride(from: step, to: w, by: step) {
+        ctx.move(to: CGPoint(x: x, y: 0)); ctx.addLine(to: CGPoint(x: x, y: h)); ctx.strokePath()
+    }
+    for y in stride(from: step, to: h, by: step) {
+        ctx.move(to: CGPoint(x: 0, y: y)); ctx.addLine(to: CGPoint(x: w, y: y)); ctx.strokePath()
+    }
+    let ns = NSGraphicsContext(cgContext: ctx, flipped: false)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = ns
+    let attrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedSystemFont(ofSize: 13 * scale, weight: .bold),
+        .foregroundColor: NSColor(red: 0.65, green: 1, blue: 0.65, alpha: 1),
+        .backgroundColor: NSColor(white: 0, alpha: 0.65)
+    ]
+    // 非翻转上下文：y 从底部算，标签放在网格线角落里
+    for x in stride(from: 0, to: w, by: step) {
+        ("\(x / Int(scale))" as NSString).draw(at: NSPoint(x: CGFloat(x) + 3, y: CGFloat(h) - 20 * scale), withAttributes: attrs)
+    }
+    for y in stride(from: 0, to: h, by: step) {
+        ("\(y / Int(scale))" as NSString).draw(at: NSPoint(x: 3, y: CGFloat(h) - CGFloat(y) - 20 * scale), withAttributes: attrs)
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    guard let img = ctx.makeImage() else { return nil }
+    guard let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(dest, img, nil)
+    guard CGImageDestinationFinalize(dest) else { return nil }
+    return out
 }
 
 let subcommands = ["find", "click", "click-at"]
