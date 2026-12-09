@@ -1,0 +1,17 @@
+#!/bin/bash
+# axcheck <App> — 5 秒内探测 AX 是否可读，给出该用 AX 还是截图
+set -u
+DIR="$(cd "$(dirname "$0")" && pwd)"
+APP="${1:?用法: axcheck <App>}"
+OUT=$(perl -e 'alarm 5; exec @ARGV' -- "$DIR/ax" "$APP" 2>&1)
+CODE=$?
+if [ "$CODE" -eq 142 ] || [ "$CODE" -eq 124 ]; then
+  echo "AX 超时（读不动）→ 用截图/OCR"
+  exit 2
+fi
+N=$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')
+if [ "$N" -lt 3 ]; then
+  echo "AX 只有 $N 行（读不到内容）→ 用截图/OCR；Electron 可带 --force-renderer-accessibility 重开"
+  exit 1
+fi
+echo "AX 可读（$N 行）→ 直接用 AX"

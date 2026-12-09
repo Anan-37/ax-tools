@@ -65,3 +65,13 @@ swiftc -O ax.swift -o ax
 ## 许可
 
 个人自用。
+
+## 先判断：该不该用 AX
+
+操作任何 App 之前，先跑 `./axcheck <App>`：
+
+- 输出「AX 可读（N 行）」→ 直接用 `./ax <App>` 读、`find`/`click` 操作
+- 输出「AX 只有 N 行 / AX 超时」→ 这个 App 读不到，改用截图 + OCR（`ax shot` 或系统截图），Electron 应用可以带 `--force-renderer-accessibility` 重开试试：
+  `open -a <App> --args --force-renderer-accessibility`
+
+已知：学习通（Electron）启动阶段 `ax` 会卡 60 秒，登录并稳定后能读 400+ 行；所以别在刚启动时下结论。
