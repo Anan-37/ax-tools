@@ -134,6 +134,7 @@ if let first = argv.first, first == "-h" || first == "--help" {
 用法:
   ./ax windows <App> [--json]                       # 列该 App 的窗口（窗口号/标题/位置大小/在屏）
   ./ax <App> [--window <号>] [--refs|--menus|--limit N]  # 只读指定窗口的界面树
+  ./ax <App> --window <号> --tree [--json]            # 缩进层级树（--json: nodes 每项 depth/role/name/ref）
   ./ax find <App> <名字> [--window <号>] [--role AXLink]
   ./ax click <App> <ref|名字> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-follow]
   ./ax click-at <App> <x> <y> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-follow]
@@ -144,6 +145,8 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax action <App> <ref|名字> <AXAction> [--verify] [--json] # 执行一个 AX action（例 AXPress/AXShowMenu）
   ./ax setval <App> <ref|名字> <文本> [--verify] [--json]     # 直接写 AXValue（控件可写才行）
   ./ax select <App> <ref|名字> <文本> [--json]                # 选中 AXValue 里第一次出现的文本（UTF-16 range）
+  ./ax at <App> <x> <y> [--window <号>] [--json]             # 这个坐标下是什么 AX 元素（--window 时是窗口截图像素）
+  ./ax waitfor <App> <文字> [--window <号>] [--timeout ms] [--role AX...] [--json]  # 等元素出现；AXObserver 通知+0.2s fallback，默认5s
   # --verify 轮询最多 --wait ms（默认800，每100ms）：文本变了才 ok；--expect 文/--expect-not 文 等到出现/消失；超时 ok:false 退出1
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
   ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
@@ -437,7 +440,7 @@ func drawGrid(raw: String, out: String, scale: CGFloat) -> String? {
     return out
 }
 
-let subcommands = ["find", "click", "click-at", "windows", "type", "key", "actions", "action", "setval", "select", "hover"]
+let subcommands = ["find", "click", "click-at", "at", "waitfor", "windows", "type", "key", "actions", "action", "setval", "select", "hover"]
 var mode = "read"
 var appName = argv[0]
 var rest: [String] = []
@@ -460,6 +463,8 @@ var rightClick = false
 var roleFilter: String? = nil
 var jsonOnly = false
 var verifyWaitMs = 800
+var waitTimeoutMs = 5000
+var showTree = false
 var expectSubs: [String] = []
 var expectNotSubs: [String] = []
 var lastVerifyOK: Bool? = nil
@@ -484,6 +489,7 @@ while k < rest.count {
     switch rest[k] {
     case "--menus": includeMenus = true
     case "--refs": refsOnly = true
+    case "--tree": showTree = true
     case "--no-restore": restorePointer = false
     case "--verify": verify = true
     case "--expect":
@@ -496,6 +502,8 @@ while k < rest.count {
     case "--danger": dangerFlag = true
     case "--confirmed": dangerConfirmed = true
     case "--dialog": dangerDialog = true
+    case "--timeout":
+        if k + 1 < rest.count, let n = Int(rest[k + 1]), n > 0 { waitTimeoutMs = n; k += 1 } else { fail("--timeout 需要毫秒数（大于0）") }
     case "--wait":
         if k + 1 < rest.count, let n = Int(rest[k + 1]) { verifyWaitMs = n; k += 1 }
     case "--limit":
@@ -516,9 +524,9 @@ while k < rest.count {
         if k + 1 < rest.count, let n = Int(rest[k + 1]), n >= 0, n <= 5000 { followWaitMs = n; k += 1 }
         else { fail("--follow-wait 需要 0–5000 的毫秒数") }
     default:
-        if mode == "find" || mode == "click" || mode == "hover" {
+        if mode == "find" || mode == "click" || mode == "hover" || mode == "waitfor" {
             if target == nil { target = rest[k] }
-        } else if mode == "click-at" {
+        } else if mode == "click-at" || mode == "at" {
             if clickX == nil { clickX = Double(rest[k]) } else if clickY == nil { clickY = Double(rest[k]) }
         } else if mode == "type" {
             if let t = target { target = t + " " + rest[k] } else { target = rest[k] }
@@ -866,8 +874,15 @@ struct Item {
     let w: Double
     let h: Double
 }
+struct TreeNode {
+    let depth: Int
+    let role: String
+    let name: String
+    let ref: Int?
+}
 
 var items: [Item] = []
+var treeNodes: [TreeNode] = []
 var textLines: [String] = []
 var seenText = Set<String>()
 var refCounter = 0
@@ -883,10 +898,12 @@ func walk(_ el: AXUIElement, _ depth: Int) {
         let line = "\(role) :: \(text.replacingOccurrences(of: "\n", with: " "))"
         if !seenText.contains(line) { seenText.insert(line); textLines.append(line) }
     }
+    var thisRef: Int? = nil
     if interactiveRoles.contains(role), let f = frame(el), f.w > 0, f.h > 0 {
-        refCounter += 1
+        refCounter += 1; thisRef = refCounter
         items.append(Item(ref: refCounter, el: el, role: role, name: text, x: f.x, y: f.y, w: f.w, h: f.h))
     }
+    treeNodes.append(TreeNode(depth: depth, role: role, name: text, ref: thisRef))
     for c in kids(el) { walk(c, depth + 1) }
 }
 
@@ -898,6 +915,11 @@ func esc(_ s: String) -> String {
 
 func itemJSON(_ it: Item) -> String {
     "{\"ref\":\(it.ref),\"role\":\"\(esc(it.role))\",\"name\":\"\(esc(it.name))\",\"x\":\(it.x),\"y\":\(it.y),\"w\":\(it.w),\"h\":\(it.h)}"
+}
+func treeJSON() -> String {
+    treeNodes.map { n in
+        "{\"depth\":\(n.depth),\"role\":\"\(esc(n.role))\",\"name\":\"\(esc(n.name))\"" + (n.ref != nil ? ",\"ref\":\(n.ref!)" : "") + "}"
+    }.joined(separator: ",")
 }
 
 walk(walkRoot, 0)
@@ -1018,9 +1040,23 @@ func dangerGate(_ action: String, _ appName: String, _ windowID: CGWindowID?, _ 
     exit(2)
 }
 
+var waitWake = false
+func axWaitCallback(_ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?) {
+    waitWake = true
+}
 switch mode {
 case "read":
-    if refsOnly {
+    if showTree {
+        if jsonOnly {
+            print("{\"app\":\"\(esc(appName))\",\"snapshot\":\"\(snapSig)\",\"nodes\":[\(treeJSON())]}")
+        } else {
+            for n in treeNodes {
+                let pad = String(repeating: "  ", count: min(n.depth, 30))
+                let nm = n.name.replacingOccurrences(of: "\n", with: " ")
+                print(pad + n.role + (nm.isEmpty ? "" : " :: " + nm) + (n.ref != nil ? " [ref \(n.ref!)]" : ""))
+            }
+        }
+    } else if refsOnly {
         print("{\"app\":\"\(esc(appName))\",\"refs\":[\(items.map(itemJSON).joined(separator: ","))],\"snapshot\":\"\(snapSig)\"}")
     } else {
         print(textLines.joined(separator: "\n"))
@@ -1095,6 +1131,60 @@ let before = verify ? collectTexts() : []
     }
 
     axLog("click-at", app: appName, window: focusedWindow?.id, target: hitName, ok: true, verifyOk: lastVerifyOK)
+case "at":
+    guard let x = clickX, let y = clickY else { fail("用法: ./ax at <App> <x> <y> [--window <号>] [--json]") }
+    var screenX = x
+    var screenY = y
+    if let wi = focusedWindow {
+        guard let (iw, ih) = windowPixelSize(wi.id), iw > 0, ih > 0 else { fail("拿不到窗口 \(wi.id) 的截图尺寸（需要屏幕录制）") }
+        if x < 0 || y < 0 || x >= Double(iw) || y >= Double(ih) { fail("窗口坐标超出：window \(wi.id) 截图是 \(iw)x\(ih) px（0-based）") }
+        screenX = wi.x + x * wi.w / Double(iw); screenY = wi.y + y * wi.h / Double(ih)
+        if !jsonOnly { print("window \(wi.id) pixel (\(x),\(y)) -> screen (\(screenX),\(screenY))") }
+    }
+    var el: AXUIElement?
+    let axerr = AXUIElementCopyElementAtPosition(axApp, Float(screenX), Float(screenY), &el)
+    guard axerr == .success, let he = el else { fail("这个点 (\(screenX),\(screenY)) 没找到可访问的元素") }
+    let hrole = attr(he, kAXRoleAttribute) ?? "?"
+    let hsub = attr(he, kAXSubroleAttribute) ?? ""
+    let hname = [attr(he, kAXTitleAttribute), attr(he, kAXValueAttribute), attr(he, kAXDescriptionAttribute)].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+    let hacts = axActions(he)
+    let hf = frame(he)
+    let hx = hf?.x ?? 0, hy = hf?.y ?? 0, hw = hf?.w ?? 0, hh = hf?.h ?? 0
+    if jsonOnly {
+        print("{\"ok\":true,\"app\":\"\(esc(appName))\",\"role\":\"\(esc(hrole))\",\"subrole\":\"\(esc(hsub))\",\"name\":\"\(esc(hname))\",\"actions\":\(jsonStrArray(hacts)),\"x\":\(screenX),\"y\":\(screenY),\"elX\":\(hx),\"elY\":\(hy),\"elW\":\(hw),\"elH\":\(hh)}")
+    } else {
+        print("\(hrole)\(hsub.isEmpty ? "" : "/" + hsub) 「\(hname)」 screen(\(screenX),\(screenY)) frame=\(hx),\(hy) \(hw)x\(hh) actions=[\(hacts.joined(separator: ","))]")
+    }
+case "waitfor":
+    guard let needle = target, !needle.isEmpty else { fail("用法: ./ax waitfor <App> <文字> [--window <号>] [--timeout ms] [--role AX...] [--json]") }
+    let wt0 = Date()
+    let deadline = Date().addingTimeInterval(Double(waitTimeoutMs) / 1000.0)
+    var found = findItems(name: needle, role: roleFilter).first
+    if found == nil {
+        var obs: AXObserver?
+        if AXObserverCreate(app.processIdentifier, axWaitCallback, &obs) == .success, let ob = obs {
+            let notes: [String] = [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification, kAXFocusedUIElementChangedNotification, kAXValueChangedNotification, kAXTitleChangedNotification, kAXLayoutChangedNotification, kAXSelectedTextChangedNotification, kAXApplicationActivatedNotification, kAXWindowMovedNotification]
+            for n in notes { _ = AXObserverAddNotification(ob, axApp, n as CFString, nil) }
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(ob), .defaultMode)
+        }
+        while found == nil && Date() < deadline {
+            waitWake = false
+            _ = CFRunLoopRunInMode(.defaultMode, 0.20, false)
+            items.removeAll(); textLines.removeAll(); seenText.removeAll(); refCounter = 0; treeNodes.removeAll(); stopWalk = false
+            walk(walkRoot, 0)
+            found = findItems(name: needle, role: roleFilter).first
+        }
+    }
+    let waited = Int(Date().timeIntervalSince(wt0) * 1000)
+    if let fi = found {
+        if jsonOnly { var line = itemJSON(fi); line.removeLast(); line += ",\"found\":true,\"waitedMs\":\(waited),\"ok\":true}"; print(line) }
+        else { print("found after \(waited)ms: \(itemJSON(fi))") }
+        exit(0)
+    } else {
+        if jsonOnly { print("{\"found\":false,\"ok\":false,\"timeout\":true,\"waitedMs\":\(waited)}") }
+        else { fputs("ax: 超时前没等到元素：\(needle)（\(waited)ms）\n", stderr) }
+        exit(1)
+    }
 case "type":
     guard let txt = target, !txt.isEmpty else { fail("用法: ./ax type <App> <文本> [--window <号>]") }
     if dangerFlag || looksDangerous(txt) { dangerGate("type", appName, focusedWindow?.id, txt, "在 \(appName) 输入文字（\(txt.count) 字）：\(txt.prefix(60))") }

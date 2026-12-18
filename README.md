@@ -9,6 +9,7 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ```bash
 ./ax <App>              # 读当前窗口的文本（每行文本，菜单除外），浏览器则读当前网页
 ./ax <App> --refs       # 读 JSON：每项带 ref、role、文本、坐标
+./ax <App> --tree       # 读缩进的完整层级树（加 --json 得 nodes: depth/role/name/ref）
 ./ax <App> --menus      # 连菜单栏一起读
 ./ax <App> --limit 500  # 最多收集 500 个可点元素（默认 3000）
 ./ax find <App> <名字> [--role AXLink]   # 按名字/角色找元素，输出 ref
@@ -20,6 +21,8 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax action <App> <ref|名字> <AXAction> [--window <号>] [--verify] [--json]   # 执行一个原生 AX action
 ./ax setval <App> <ref|名字> <文本> [--window <号>] [--verify] [--json]   # 直接写 AXValue（只对可写控件有效）
 ./ax select <App> <ref|名字> <文本> [--window <号>] [--json]   # 设 AXSelectedTextRange 选中 AXValue 里第一次出现的文本
+./ax at <App> <x> <y> [--window <号>] [--json]   # 这个坐标下是什么 AX 元素；--window 时 x,y 是窗口截图 px
+./ax waitfor <App> <文字> [--window <号>] [--timeout ms] [--role AX...] [--json]   # 等元素出现，默认最多 5000ms
 ./ax hover <App> <ref|名字> [--window <号>] [--json]       # 把鼠标移到元素中心悬停（指针留那，不自动恢复）
 ./ax ocr <图片> [--json] | ./ax ocr --window <号> [--json]  # Vision OCR 一步：--window 会先截图；文字+框坐标
 ./ax pos                          # 打印光标坐标
@@ -49,6 +52,8 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 - `--wait ms` 配合 `--verify`：最长等多少毫秒（轮询，满足即刻返回），默认 800；到点不满足则 `ok:false` 且进程 exit 1。`--expect` 自动带上 verify
 - `actions` / `action` 是原生的 AX action 接口（AXUIElementCopyActionNames / AXUIElementPerformAction）：能不能做取决于该控件支持哪些 action。`setval` 直接写 AXValue，失败多半是只读/不可写，可改用 `type`；`select` 改 AXSelectedTextRange 并回读 AXSelectedText 验证。
 - **ref 不是永久快照**：每次调用都会重新走树，ref 是遍历序号。树没变（例如 find 完立刻 actions/click）时可以接着用；界面变了就要重新 `--refs` / `find`，旧 ref 可能对到别的元素（同 CUA 的 stale snapshot）。现在每次读都会算元素签名存 `/tmp/ax-snap-<pid>-<窗口>.txt`，下次发现界面变过会在 stderr 打 `ax: 提示：界面自上次读后变过，旧 ref 可能已失效，请重新 --refs`；`--refs --json` 也多了 `snapshot` 字段（hash）。
+- `at` 调 AXUIElementCopyElementAtPosition 返回该点下的元素 role/subrole/name/actions/框（--window 时坐标按窗口截图 px 换算，逻辑同 click-at）；元素碰不到就 exit 1。
+- `waitfor` 先立即查一次；没有就给该 App 挂 AXObserver（窗口创建/焦点/值/标题/布局/选中文本/激活/移动等通知），收到通知就从当前窗口重新 walk 找名字包含给定文字的项；同时每 0.2s 醒一次。--timeout 默认 5000ms；找到输出 item JSON 加 found/waitedMs/ok，超时 exit1 并（--json 时）输出 found:false/ok:false/timeout:true。
 - `hover` 只移动真实鼠标并发 mouseMoved 到元素中心，**不会自动挪回去**（不然悬停就没了）；需要的话自己 `./ax move x y`。`ocr` 走系统 Vision，中英识别；--window 一步会先截该窗口到 `/tmp/ax-ocr-<号>.png` 再识别；--json 每行有 text/confidence/x/y/w/h（x/y 是图片像素坐标，w/h 是框）。
 - `--double` / `--right` 只在 `click-at` 生效：双击 / 右键
 - `drag --verify` 用「拖前/拖后截图像素对比」判断有没有变化，是近似值
