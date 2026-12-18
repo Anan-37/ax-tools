@@ -141,7 +141,7 @@ if let first = argv.first, first == "-h" || first == "--help" {
   # --verify 轮询最多 --wait ms（默认800，每100ms）：文本变了才 ok；--expect 文/--expect-not 文 等到出现/消失；超时 ok:false 退出1
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
   ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
-  # click/click-at 默认自动找新窗：点后1.2秒内（每80ms）看同App+跨App新窗；只有1个可信候选(同App/前台/主窗)才记 latest，多个候选只列不记；--no-follow 可关
+  # click/click-at 默认自动找新窗：点后最多 followWaitMs（默认500ms，每40ms）看同App+跨App新窗；只有1个可信候选(同App/前台/主窗)才记 latest，多个候选只列不记；--no-follow 可关；--follow-wait <ms> 调等待（0–5000）
   ./ax <App> [--refs|--menus|--limit N]              读文本 / 可点元素
   ./ax find <App> <名字> [--role AXLink]             找元素
   ./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
@@ -416,6 +416,7 @@ var latestWindowFlag = false
 var followNewWindow = false
 var followAnyWindow = false
 var noFollow = false
+var followWaitMs = 500
 var keyTokens: [String] = []
 
 var k = 0
@@ -451,6 +452,9 @@ while k < rest.count {
     case "--follow": followNewWindow = true
     case "--follow-any": followAnyWindow = true
     case "--no-follow": noFollow = true
+    case "--follow-wait":
+        if k + 1 < rest.count, let n = Int(rest[k + 1]), n >= 0, n <= 5000 { followWaitMs = n; k += 1 }
+        else { fail("--follow-wait 需要 0–5000 的毫秒数") }
     default:
         if mode == "find" || mode == "click" {
             if target == nil { target = rest[k] }
@@ -587,12 +591,13 @@ func followSpaceIDs(app: NSRunningApplication, axApp: AXUIElement, any: Bool) ->
 }
 
 func followFindNew(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool) -> [WinInfo] {
-    let deadline = Date().addingTimeInterval(1.2)
-    while Date() < deadline {
-        usleep(80000)
+    let deadline = Date().addingTimeInterval(Double(followWaitMs) / 1000.0)
+    while true {
         let cur = any ? followAnyCandidates() : appWindowInfos(app: app, axApp: axApp)
         let news = cur.filter { !before.contains($0.id) }
         if !news.isEmpty { return news }
+        if Date() >= deadline { break }
+        usleep(40000)
     }
     return []
 }
