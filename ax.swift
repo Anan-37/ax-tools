@@ -13,6 +13,9 @@ import Cocoa
 import ApplicationServices
 import ImageIO
 
+@_silgen_name("_AXUIElementGetWindow")
+func axGetWindowID(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
+
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(("ax: " + msg + "\n").data(using: .utf8)!)
     exit(1)
@@ -514,18 +517,28 @@ if let wid = windowIdOption {
           let axWins = av as? [AXUIElement], !axWins.isEmpty else {
         fail("读不到这个 App 的 AX 窗口列表（可能没有权限或窗口已关）")
     }
-    var best: AXUIElement? = nil
-    var bestScore = Double.greatestFiniteMagnitude
+    // 先用私有的 _AXUIElementGetWindow 直接拿 AXWindow 的 CGWindowID（Stage Manager 下 frame 会差很多）
+    var byID: AXUIElement? = nil
     for w in axWins {
-        if let f = frame(w) {
-            let score = abs(f.x - wi.x) + abs(f.y - wi.y) + abs(f.w - wi.w) + abs(f.h - wi.h)
-            if score < bestScore { bestScore = score; best = w }
+        var awid: CGWindowID = 0
+        if axGetWindowID(w, &awid) == .success && awid == wid { byID = w; break }
+    }
+    if let bw = byID {
+        walkRoot = bw
+    } else {
+        var best: AXUIElement? = nil
+        var bestScore = Double.greatestFiniteMagnitude
+        for w in axWins {
+            if let f = frame(w) {
+                let score = abs(f.x - wi.x) + abs(f.y - wi.y) + abs(f.w - wi.w) + abs(f.h - wi.h)
+                if score < bestScore { bestScore = score; best = w }
+            }
         }
+        guard let bw = best, bestScore <= 30.0 else {
+            fail("窗口号 \(wid) 找不到对应的 AX 窗口（可能被最小化）；可以不加 --window 读整 App")
+        }
+        walkRoot = bw
     }
-    guard let bw = best, bestScore <= 30.0 else {
-        fail("窗口号 \(wid) 找不到对应的 AX 窗口（可能被最小化）；可以不加 --window 读整 App")
-    }
-    walkRoot = bw
 }
 struct Item {
     let ref: Int
