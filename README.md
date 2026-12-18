@@ -82,3 +82,4 @@ swiftc -O ax.swift -o ax
   `open -a <App> --args --force-renderer-accessibility`
 
 已知：学习通（Electron）启动阶段 `ax` 会卡 60 秒，登录并稳定后能读 400+ 行；所以别在刚启动时下结论。
+- 窗口号 ↔ AXWindow 的对应：先用 `_AXUIElementGetWindow`（私有 API）直接取 AXWindow 的 CGWindowID；失败才退回原来的 frame 差 ≤30 匹配。这样 Stage Manager 下缩略窗 CG 101×139pt / AX 905×701pt 也对得上。
