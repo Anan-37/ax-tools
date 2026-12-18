@@ -16,6 +16,10 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax click-at <App> <x> <y> [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--double] [--right] [--json]
 ./ax type <App> <文本> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--json]   # 打字；中文走剪贴板+⌘V，随后还原剪贴板
 ./ax key <App> <组合> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--json]   # 例：ax key Safari cmd+l / ax key 计算器 return
+./ax actions <App> <ref|名字> [--window <号>] [--json]   # 列该元素原生的 AX actions（如 AXPress / AXShowMenu）
+./ax action <App> <ref|名字> <AXAction> [--window <号>] [--verify] [--json]   # 执行一个原生 AX action
+./ax setval <App> <ref|名字> <文本> [--window <号>] [--verify] [--json]   # 直接写 AXValue（只对可写控件有效）
+./ax select <App> <ref|名字> <文本> [--window <号>] [--json]   # 设 AXSelectedTextRange 选中 AXValue 里第一次出现的文本
 ./ax pos                          # 打印光标坐标
 ./ax move <x> <y>                 # 移动光标
 ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] [--window <号>]   # 从 A 拖到 B；加 --window 时坐标是窗口截图 px
@@ -41,6 +45,8 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 - `--no-restore` 不恢复光标（`click` / `drag` 都支持）
 - `--json` 只输出一行 JSON（`click` 输出元素 JSON，`click-at` 输出点击结果 JSON），便于脚本解析；默认 follow 的 `follow` 对象和 `--verify` 的 `verify` 对象也合并在这同一个 JSON 对象里（不再多打一行）。
 - `--wait ms` 配合 `--verify`：最长等多少毫秒（轮询，满足即刻返回），默认 800；到点不满足则 `ok:false` 且进程 exit 1。`--expect` 自动带上 verify
+- `actions` / `action` 是原生的 AX action 接口（AXUIElementCopyActionNames / AXUIElementPerformAction）：能不能做取决于该控件支持哪些 action。`setval` 直接写 AXValue，失败多半是只读/不可写，可改用 `type`；`select` 改 AXSelectedTextRange 并回读 AXSelectedText 验证。
+- **ref 不是永久快照**：每次调用都会重新走树，ref 是遍历序号。树没变（例如 find 完立刻 actions/click）时可以接着用；界面变了就要重新 `--refs` / `find`，旧 ref 可能对到别的元素（同 CUA 的 stale snapshot）。
 - `--double` / `--right` 只在 `click-at` 生效：双击 / 右键
 - `drag --verify` 用「拖前/拖后截图像素对比」判断有没有变化，是近似值
 - 权限：读和点要「辅助功能」；`pos/move/drag/scroll` 要「输入监控」或「辅助功能」（系统设置 → 隐私与安全性）；`shot` 要「屏幕录制」

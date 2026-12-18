@@ -138,6 +138,10 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax click-at <App> <x> <y> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-follow]
   ./ax type <App> <文本> [--window <号>] [--verify] [--json]     # 打字（中文走剪贴板+⌘V，完事还原剪贴板）
   ./ax key <App> <组合> [--window <号>] [--verify] [--json]    # 例：ax key Safari cmd+l / ax key 计算器 return
+  ./ax actions <App> <ref|名字> [--window 号] [--json]        # 列该元素支持的全部 AX action
+  ./ax action <App> <ref|名字> <AXAction> [--verify] [--json] # 执行一个 AX action（例 AXPress/AXShowMenu）
+  ./ax setval <App> <ref|名字> <文本> [--verify] [--json]     # 直接写 AXValue（控件可写才行）
+  ./ax select <App> <ref|名字> <文本> [--json]                # 选中 AXValue 里第一次出现的文本（UTF-16 range）
   # --verify 轮询最多 --wait ms（默认800，每100ms）：文本变了才 ok；--expect 文/--expect-not 文 等到出现/消失；超时 ok:false 退出1
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
   ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
@@ -379,7 +383,7 @@ func drawGrid(raw: String, out: String, scale: CGFloat) -> String? {
     return out
 }
 
-let subcommands = ["find", "click", "click-at", "windows", "type", "key"]
+let subcommands = ["find", "click", "click-at", "windows", "type", "key", "actions", "action", "setval", "select"]
 var mode = "read"
 var appName = argv[0]
 var rest: [String] = []
@@ -409,6 +413,8 @@ var dangerFlag = false
 var dangerConfirmed = false
 var dangerDialog = false
 var target: String? = nil
+var actionArg: String? = nil
+var bodyParts: [String] = []
 var clickX: Double? = nil
 var clickY: Double? = nil
 var windowIdOption: UInt32? = nil
@@ -464,6 +470,12 @@ while k < rest.count {
             if let t = target { target = t + " " + rest[k] } else { target = rest[k] }
         } else if mode == "key" {
             keyTokens.append(rest[k])
+        } else if mode == "actions" {
+            if target == nil { target = rest[k] }
+        } else if mode == "action" {
+            if target == nil { target = rest[k] } else if actionArg == nil { actionArg = rest[k] }
+        } else if mode == "setval" || mode == "select" {
+            if target == nil { target = rest[k] } else { bodyParts.append(rest[k]) }
         }
     }
     k += 1
@@ -884,6 +896,21 @@ func findItems(name: String, role: String?) -> [Item] {
     }
 }
 
+func resolveItem(_ t: String) -> Item? {
+    if let n = Int(t), let it = items.first(where: { $0.ref == n }) { return it }
+    return findItems(name: t, role: roleFilter).first
+}
+func axActions(_ el: AXUIElement) -> [String] {
+    var cf: CFArray?
+    let e = AXUIElementCopyActionNames(el, &cf)
+    guard e == .success, let arr = cf as? [String] else { return [] }
+    return arr
+}
+func jsonStrArray(_ xs: [String]) -> String {
+    var a: [String] = []
+    for x in xs { a.append("\"" + esc(x) + "\"") }
+    return "[" + a.joined(separator: ",") + "]"
+}
 func physicalClick(x: Double, y: Double, restore: Bool, button: CGMouseButton = .left, double: Bool = false, quiet: Bool = false) {
     let p0 = CGEvent(source: nil)!.location
     let pt = CGPoint(x: x, y: y)
@@ -1044,6 +1071,54 @@ let parts = comboRaw.split(separator: "+").map { String($0) }
         print(line + "}")
     } else if !verify { print("key \(comboRaw) -> \(appName)") }
     axLog("key", app: appName, window: focusedWindow?.id, target: comboRaw, ok: true, verifyOk: lastVerifyOK)
+
+case "actions":
+    guard let t = target, !t.isEmpty else { fail("用法: ./ax actions <App> <ref|名字> [--window 号] [--json]") }
+    guard let it = resolveItem(t) else { fail("没找到这个元素：\(t)") }
+    let acts = axActions(it.el)
+    if jsonOnly { print("{\"ref\":\(it.ref),\"role\":\"\(esc(it.role))\",\"name\":\"\(esc(it.name))\",\"actions\":\(jsonStrArray(acts))}") }
+    else { print("ref \(it.ref) \(it.role) 「\(it.name)」 actions: \(acts.joined(separator: " "))"); for a in acts { print(a) } }
+case "action":
+    guard let t = target, !t.isEmpty, let an = actionArg, !an.isEmpty else { fail("用法: ./ax action <App> <ref|名字> <AXAction> [--window 号] [--verify] [--json]") }
+    guard let it = resolveItem(t) else { fail("没找到这个元素：\(t)") }
+    if dangerFlag || looksDangerous(it.name) || looksDangerous(an) { dangerGate("action", appName, focusedWindow?.id, "\(it.name) [\(an)]", "对 \(appName) 的「\(it.name.prefix(60))」执行 \(an)") }
+    let before = verify ? collectTexts() : []
+    let ae = AXUIElementPerformAction(it.el, an as CFString)
+    if ae != .success { fail("AX action \(an) 失败（AXError \(ae.rawValue)）。先用 ./ax actions … 看它支持什么动作") }
+    var vj: String? = nil
+    if verify { vj = verifyChange(before: before, waitMs: verifyWaitMs) }
+    if jsonOnly { var line = itemJSON(it); line.removeLast(); line += ",\"action\":\"\(esc(an))\""; if let v = vj { line += ",\"verify\":\(v)" }; print(line + "}") }
+    else { print("action \(an) ✓ ref \(it.ref) \(it.role) 「\(it.name)」") }
+    axLog("action", app: appName, window: focusedWindow?.id, target: "\(it.name) [\(an)]", ok: true, verifyOk: lastVerifyOK)
+case "setval":
+    guard let t = target, !t.isEmpty, !bodyParts.isEmpty else { fail("用法: ./ax setval <App> <ref|名字> <文本> [--window 号] [--verify] [--json]") }
+    let txt = bodyParts.joined(separator: " ")
+    guard let it = resolveItem(t) else { fail("没找到这个元素：\(t)") }
+    if dangerFlag || looksDangerous(txt) { dangerGate("setval", appName, focusedWindow?.id, txt, "在 \(appName) 把「\(it.name.prefix(60))」的 AXValue 设为：\(txt.prefix(60))") }
+    let before = verify ? collectTexts() : []
+    let se = AXUIElementSetAttributeValue(it.el, kAXValueAttribute as CFString, txt as CFString)
+    if se != .success { fail("AXValue 写入失败（AXError \(se.rawValue)）：这个元素可能只读/不可写，或要先聚焦。可改用 ax type …") }
+    var vj2: String? = nil
+    if verify { vj2 = verifyChange(before: before, waitMs: verifyWaitMs) }
+    if jsonOnly { var line = itemJSON(it); line.removeLast(); line += ",\"setChars\":\(txt.count)"; if let v = vj2 { line += ",\"verify\":\(v)" }; print(line + "}") }
+    else { print("setval ✓ ref \(it.ref) \(it.role) 「\(it.name)」 (\(txt.count) chars)") }
+    axLog("setval", app: appName, window: focusedWindow?.id, target: "\(txt.count) chars", ok: true, verifyOk: lastVerifyOK)
+case "select":
+    guard let t = target, !t.isEmpty, !bodyParts.isEmpty else { fail("用法: ./ax select <App> <ref|名字> <文本> [--window 号] [--json]") }
+    let needle = bodyParts.joined(separator: " ")
+    guard let it = resolveItem(t) else { fail("没找到这个元素：\(t)") }
+    guard let val = attr(it.el, kAXValueAttribute) else { fail("这个元素没有可读的 AXValue，不能 select") }
+    let r = (val as NSString).range(of: needle)
+    if r.location == NSNotFound { fail("在 AXValue 里找不到要选的文字：\(needle.prefix(60))") }
+    var rng = CFRange(location: r.location, length: r.length)
+    guard let av = AXValueCreate(.cfRange, &rng) else { fail("创建范围失败") }
+    let sle = AXUIElementSetAttributeValue(it.el, kAXSelectedTextRangeAttribute as CFString, av)
+    if sle != .success { fail("设置 selected text range 失败（AXError \(sle.rawValue)）") }
+    let got = attr(it.el, kAXSelectedTextAttribute) ?? ""
+    if got != needle { fail("已设选区但读回的 selectedText 不同（\(got.count) vs \(needle.count)）；该 App 可能不支持 AX 选区") }
+    if jsonOnly { print("{\"ok\":true,\"ref\":\(it.ref),\"role\":\"\(esc(it.role))\",\"location\":\(r.location),\"length\":\(r.length),\"selectedChars\":\(needle.count)}") }
+    else { print("select ✓ ref \(it.ref) 「\(needle)」 UTF-16 [\(r.location),+\(r.length)]") }
+    axLog("select", app: appName, window: focusedWindow?.id, target: "\(needle.count) chars", ok: true)
 default:
     fail("未知命令")
 }
