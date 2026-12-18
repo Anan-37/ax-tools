@@ -87,3 +87,9 @@ swiftc -O ax.swift -o ax
 
 已知：学习通（Electron）启动阶段 `ax` 会卡 60 秒，登录并稳定后能读 400+ 行；所以别在刚启动时下结论。
 - 窗口号 ↔ AXWindow 的对应：先用 `_AXUIElementGetWindow`（私有 API）直接取 AXWindow 的 CGWindowID；失败才退回原来的 frame 差 ≤30 匹配。这样 Stage Manager 下缩略窗 CG 101×139pt / AX 905×701pt 也对得上。
+## 授权/日志（2026-12-19）
+
+- 不做按 App 的授权；普通点击/打字/按键直接执行。
+- 危险动作（target 文字含 发送/提交/发布/删除/清空/移除/付款/支付/购买/下单/转账/注销/解绑/重置/退出登录/举报/拉黑 等英文字，或你传了 --danger）**默认不执行**：exit 2，stdout 输出 {"ok":false,"blocked":"needs-confirmation","action":...,"app":...,"target":...,"hint":...}。Agent 在聊天里把这条动作发给用户确认；用户同意后，同一条命令加 --confirmed 重跑一次才执行。
+- --dialog：改弹 Mac 本地「ax 危险动作确认」对话框（允许一次/取消），只在人坐在电脑前时用；远程手机看不到。
+- 每次 click / click-at / type / key 都会写一行 JSONL 到 ~/Library/Logs/ax/actions.jsonl（ts, action, app, window, target, ok, verifyOk）；用 ./ax log [N] 看最近 N 条。只记本地，不上传。

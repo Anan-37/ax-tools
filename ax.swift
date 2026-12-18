@@ -22,6 +22,48 @@ func fail(_ msg: String) -> Never {
     exit(1)
 }
 
+// ---- 授权/日志：不做按 App 授权；危险动作弹一次系统确认，其余全记本地日志 ----
+let axLogPath = NSHomeDirectory() + "/Library/Logs/ax/actions.jsonl"
+func axLog(_ action: String, app: String = "", window: CGWindowID? = nil, target: String = "", ok: Bool = true, verifyOk: Bool? = nil) {
+    var r: [String: Any] = ["ts": ISO8601DateFormatter().string(from: Date()), "action": action, "app": app, "ok": ok]
+    if let w = window { r["window"] = Int(w) }
+    if !target.isEmpty { r["target"] = String(target.prefix(160)) }
+    if let v = verifyOk { r["verifyOk"] = v }
+    guard let d = try? JSONSerialization.data(withJSONObject: r, options: []), let s = String(data: d, encoding: .utf8) else { return }
+    let fm = FileManager.default
+    let dir = (axLogPath as NSString).deletingLastPathComponent
+    if !fm.fileExists(atPath: dir) { try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true) }
+    if fm.fileExists(atPath: axLogPath), let fh = FileHandle(forWritingAtPath: axLogPath) {
+        fh.seekToEndOfFile(); fh.write((s + "\n").data(using: .utf8)!); fh.closeFile()
+    } else { try? (s + "\n").write(toFile: axLogPath, atomically: true, encoding: .utf8) }
+}
+func axLogTail(_ n: Int) -> [String] {
+    guard let s = try? String(contentsOfFile: axLogPath, encoding: .utf8) else { return [] }
+    return Array(s.split(separator: "\n").suffix(max(0, n))).map(String.init)
+}
+let dangerWords = ["发送", "提交", "发布", "删除", "清空", "移除", "付款", "支付", "购买", "下单", "确认订单", "提交订单", "转账", "注销", "解绑", "重置", "退出登录", "举报", "拉黑", "delete", "erase", "submit", "purchase", "checkout", "send message", "transfer", "log out", "sign out"]
+func looksDangerous(_ s: String) -> Bool {
+    if s.isEmpty { return false }
+    let l = s.lowercased()
+    return dangerWords.contains { l.contains($0.lowercased()) }
+}
+func confirmDanger(_ what: String) -> Bool {
+    let apple = """
+    on run argv
+        with timeout of 60 seconds
+            set r to display dialog (item 1 of argv) buttons {"取消", "允许一次"} default button "取消" with title "ax 危险动作确认" with icon caution
+            return button returned of r
+        end timeout
+    end run
+    """
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); p.arguments = ["-e", apple, what]
+    let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+    do { try p.run() } catch { return false }
+    p.waitUntilExit()
+    let s = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    return p.terminationStatus == 0 && s.contains("允许一次")
+}
+
 struct WinInfo {
     let id: CGWindowID
     let ownerPid: Int32
@@ -110,12 +152,14 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax pos | move <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <dy> [--at <x> <y>] | shot [<path>]
   ./ax drag ... --window <号> / ./ax scroll <dy> --window <号> [--at <x> <y>]   # 窗口像素坐标版
   ./ax grid [<path>]                               # 截图并叠加坐标网格（逻辑 100pt/格，标刻度）
+  ./ax log [N]                                    # 最近 N 条行动日志（默认20；~/Library/Logs/ax/actions.jsonl）
+  # --danger 强制触发危险确认；按钮名含 发送/支付/删除 等字也会触发。默认 exit2 输出 needs-confirmation，你同意后带 --confirmed 重跑；--dialog 才用 Mac 弹窗
 """)
     exit(0)
 }
 
 // 纯鼠标命令：不需要 App，直接执行
-let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale", "grid"]
+let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale", "grid", "log"]
 if let first = argv.first, appFreeCommands.contains(first) {
     runAppFree(first, Array(argv.dropFirst(1)))
 }
@@ -158,6 +202,10 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         if restore { usleep(120_000); moveCursor(p0) }
     }
     switch cmd {
+    case "log":
+        let n = args.compactMap { Int($0) }.first ?? 20
+        let ls = axLogTail(n)
+        if ls.isEmpty { print("（还没有日志）") } else { print(ls.joined(separator: "\n")) }
     case "pos":
         let p = CGEvent(source: nil)?.location ?? .zero
         print("\(Int(p.x)) \(Int(p.y))")
@@ -357,6 +405,9 @@ var verifyWaitMs = 800
 var expectSubs: [String] = []
 var expectNotSubs: [String] = []
 var lastVerifyOK: Bool? = nil
+var dangerFlag = false
+var dangerConfirmed = false
+var dangerDialog = false
 var target: String? = nil
 var clickX: Double? = nil
 var clickY: Double? = nil
@@ -381,6 +432,9 @@ while k < rest.count {
     case "--double": doubleClick = true
     case "--right": rightClick = true
     case "--json": jsonOnly = true
+    case "--danger": dangerFlag = true
+    case "--confirmed": dangerConfirmed = true
+    case "--dialog": dangerDialog = true
     case "--wait":
         if k + 1 < rest.count, let n = Int(rest[k + 1]) { verifyWaitMs = n; k += 1 }
     case "--limit":
@@ -850,6 +904,22 @@ func physicalClick(x: Double, y: Double, restore: Bool, button: CGMouseButton = 
     }
 }
 
+
+func dangerGate(_ action: String, _ appName: String, _ windowID: CGWindowID?, _ target: String, _ what: String) {
+    if dangerConfirmed { return }
+    if dangerDialog {
+        if confirmDanger(what) { return }
+        axLog(action, app: appName, window: windowID, target: target, ok: false)
+        if jsonOnly { print("{\"ok\":false,\"blocked\":\"danger-denied\"}") } else { print("✋ 危险操作被取消") }
+        exit(1)
+    }
+    var rec: [String: Any] = ["ok": false, "blocked": "needs-confirmation", "action": action, "app": appName, "target": String(target.prefix(160)), "hint": "Ask the user in chat. After they say yes, rerun the same command with --confirmed."]
+    if let w = windowID { rec["window"] = Int(w) }
+    if let d = try? JSONSerialization.data(withJSONObject: rec), let st = String(data: d, encoding: .utf8) { print(st) }
+    axLog(action, app: appName, window: windowID, target: target, ok: false)
+    exit(2)
+}
+
 switch mode {
 case "read":
     if refsOnly {
@@ -872,7 +942,8 @@ case "click":
         hit = findItems(name: t, role: roleFilter).first
     }
     guard let it = hit else { fail("没找到要点的元素：\(t)") }
-    let before = verify ? collectTexts() : []
+    if dangerFlag || looksDangerous(it.name) { dangerGate("click", appName, focusedWindow?.id, it.name, "点击 \(appName) 的「\(it.name.prefix(80))」") }
+let before = verify ? collectTexts() : []
     let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
     let beforeWins = (followNewWindow || followAnyWindow) ? followSpaceIDs(app: app, axApp: axApp, any: followAnyWindow) : Set<CGWindowID>()
     physicalClick(x: it.x + it.w / 2, y: it.y + it.h / 2, restore: restorePointer, quiet: jsonOnly)
@@ -887,6 +958,7 @@ case "click":
         if let f = followJSON { line += ",\"follow\":\(f)" }
         print(line + "}")
     }
+    axLog("click", app: appName, window: focusedWindow?.id, target: it.name, ok: true, verifyOk: lastVerifyOK)
 case "click-at":
     guard let x = clickX, let y = clickY else { fail("用法: ./ax click-at <App> <x> <y>") }
     var screenX = x
@@ -898,7 +970,10 @@ case "click-at":
         screenY = wi.y + y * wi.h / Double(ih)
         if !jsonOnly { print("window \(wi.id) pixel (\(x),\(y)) -> screen (\(screenX),\(screenY))") }
     }
-    let before = verify ? collectTexts() : []
+    let hitItem = items.first { screenX >= $0.x && screenX <= $0.x + $0.w && screenY >= $0.y && screenY <= $0.y + $0.h }
+    let hitName = hitItem?.name ?? ""
+    if dangerFlag || looksDangerous(hitName) { dangerGate("click-at", appName, focusedWindow?.id, hitName, "点击 \(appName) 的「\(hitName.prefix(80))」") }
+let before = verify ? collectTexts() : []
     let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
     let beforeWins = (followNewWindow || followAnyWindow) ? followSpaceIDs(app: app, axApp: axApp, any: followAnyWindow) : Set<CGWindowID>()
     physicalClick(x: screenX, y: screenY, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick, quiet: jsonOnly)
@@ -921,9 +996,11 @@ case "click-at":
         print(line + "}")
     }
 
+    axLog("click-at", app: appName, window: focusedWindow?.id, target: hitName, ok: true, verifyOk: lastVerifyOK)
 case "type":
     guard let txt = target, !txt.isEmpty else { fail("用法: ./ax type <App> <文本> [--window <号>]") }
-    let before = verify ? collectTexts() : []
+    if dangerFlag || looksDangerous(txt) { dangerGate("type", appName, focusedWindow?.id, txt, "在 \(appName) 输入文字（\(txt.count) 字）：\(txt.prefix(60))") }
+let before = verify ? collectTexts() : []
     prepareKeyboardTarget()
     typeViaPasteboard(txt, app: app, global: true)
     var verifyJSON: String? = nil
@@ -936,10 +1013,12 @@ case "type":
     } else if !verify {
         print("typed \(txt.count) chars -> \(appName) (paste, clipboard restored)")
     }
+    axLog("type", app: appName, window: focusedWindow?.id, target: "\(txt.count) chars", ok: true, verifyOk: lastVerifyOK)
 case "key":
     guard !keyTokens.isEmpty else { fail("用法: ./ax key <App> <组合>（例：cmd+l / cmd+shift+t / return）") }
     let comboRaw = keyTokens.joined(separator: "+")
-    let parts = comboRaw.split(separator: "+").map { String($0) }
+    if dangerFlag { dangerGate("key", appName, focusedWindow?.id, comboRaw, "在 \(appName) 按键：\(comboRaw)") }
+let parts = comboRaw.split(separator: "+").map { String($0) }
     guard let klast = parts.last, !klast.isEmpty else { fail("按键组合为空") }
     let keyName = normalizeKeyName(klast)
     guard let code = keyCodeMap[keyName] else { fail("不认得这个键：\(klast)（有 a-z、0-9、return、tab、space、esc、delete、方向键、F1-F12 等）") }
@@ -959,6 +1038,7 @@ case "key":
         if let v = verifyJSON { line += ",\"verify\":\(v)" }
         print(line + "}")
     } else if !verify { print("key \(comboRaw) -> \(appName)") }
+    axLog("key", app: appName, window: focusedWindow?.id, target: comboRaw, ok: true, verifyOk: lastVerifyOK)
 default:
     fail("未知命令")
 }
