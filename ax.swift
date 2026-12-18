@@ -91,11 +91,11 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax windows <App> [--json]                       # 列该 App 的窗口（窗口号/标题/位置大小/在屏）
   ./ax <App> [--window <号>] [--refs|--menus|--limit N]  # 只读指定窗口的界面树
   ./ax find <App> <名字> [--window <号>] [--role AXLink]
-  ./ax click <App> <ref|名字> [--window <号>] [--verify...] [--follow|--follow-any]
-  ./ax click-at <App> <x> <y> [--window <号>] [--verify...] [--follow|--follow-any]
+  ./ax click <App> <ref|名字> [--window <号>] [--verify...] [--no-follow]
+  ./ax click-at <App> <x> <y> [--window <号>] [--verify...] [--no-follow]
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
   ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
-  # --follow: 点后1.2秒内找该App新开的窗口，秒记 latest；跨App用 --follow-any（--window latest 对该App有效）
+  # click/click-at 默认自动找新窗：点后1.2秒内（每80ms）看同App+跨App新窗，打印并记 latest；--no-follow 可关；--follow/--follow-any 仍可用
   ./ax <App> [--refs|--menus|--limit N]              读文本 / 可点元素
   ./ax find <App> <名字> [--role AXLink]             找元素
   ./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
@@ -321,6 +321,7 @@ var windowIdOption: UInt32? = nil
 var latestWindowFlag = false
 var followNewWindow = false
 var followAnyWindow = false
+var noFollow = false
 
 var k = 0
 while k < rest.count {
@@ -347,6 +348,7 @@ while k < rest.count {
         } else { fail("--window 需要窗口号（先用 ax windows <App> 看）") }
     case "--follow": followNewWindow = true
     case "--follow-any": followAnyWindow = true
+    case "--no-follow": noFollow = true
     default:
         if mode == "find" || mode == "click" {
             if target == nil { target = rest[k] }
@@ -358,6 +360,10 @@ while k < rest.count {
 }
 
 if (followNewWindow || followAnyWindow) && mode != "click" && mode != "click-at" { fail("--follow / --follow-any 只能配 click 或 click-at 用") }
+if mode == "click" || mode == "click-at" {
+    if noFollow { followNewWindow = false; followAnyWindow = false }
+    else if !followNewWindow && !followAnyWindow { followAnyWindow = true }
+}
 guard AXIsProcessTrusted() else {
     fail("没有辅助功能权限：系统设置 > 隐私与安全性 > 辅助功能，把运行它的程序（bash/终端/DSH）加进去")
 }
