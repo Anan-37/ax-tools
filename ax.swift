@@ -92,10 +92,11 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax windows <App> [--json]                       # 列该 App 的窗口（窗口号/标题/位置大小/在屏）
   ./ax <App> [--window <号>] [--refs|--menus|--limit N]  # 只读指定窗口的界面树
   ./ax find <App> <名字> [--window <号>] [--role AXLink]
-  ./ax click <App> <ref|名字> [--window <号>] [--verify...] [--no-follow]
-  ./ax click-at <App> <x> <y> [--window <号>] [--verify...] [--no-follow]
+  ./ax click <App> <ref|名字> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-follow]
+  ./ax click-at <App> <x> <y> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-follow]
   ./ax type <App> <文本> [--window <号>] [--verify] [--json]     # 打字（中文走剪贴板+⌘V，完事还原剪贴板）
   ./ax key <App> <组合> [--window <号>] [--verify] [--json]    # 例：ax key Safari cmd+l / ax key 计算器 return
+  # --verify 轮询最多 --wait ms（默认800，每100ms）：文本变了才 ok；--expect 文/--expect-not 文 等到出现/消失；超时 ok:false 退出1
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
   ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
   # click/click-at 默认自动找新窗：点后1.2秒内（每80ms）看同App+跨App新窗；只有1个可信候选(同App/前台/主窗)才记 latest，多个候选只列不记；--no-follow 可关
@@ -353,6 +354,9 @@ var rightClick = false
 var roleFilter: String? = nil
 var jsonOnly = false
 var verifyWaitMs = 800
+var expectSubs: [String] = []
+var expectNotSubs: [String] = []
+var lastVerifyOK: Bool? = nil
 var target: String? = nil
 var clickX: Double? = nil
 var clickY: Double? = nil
@@ -370,6 +374,10 @@ while k < rest.count {
     case "--refs": refsOnly = true
     case "--no-restore": restorePointer = false
     case "--verify": verify = true
+    case "--expect":
+        if k + 1 < rest.count { expectSubs.append(rest[k + 1]); k += 1 } else { fail("--expect 需要文字") }
+    case "--expect-not":
+        if k + 1 < rest.count { expectNotSubs.append(rest[k + 1]); k += 1 } else { fail("--expect-not 需要文字") }
     case "--double": doubleClick = true
     case "--right": rightClick = true
     case "--json": jsonOnly = true
@@ -403,6 +411,7 @@ while k < rest.count {
     k += 1
 }
 
+if !expectSubs.isEmpty || !expectNotSubs.isEmpty { verify = true }
 if (followNewWindow || followAnyWindow) && mode != "click" && mode != "click-at" { fail("--follow / --follow-any 只能配 click 或 click-at 用") }
 if mode == "click" || mode == "click-at" {
     if noFollow { followNewWindow = false; followAnyWindow = false }
@@ -788,12 +797,23 @@ func collectTexts() -> [String] {
 }
 
 func verifyChange(before: [String], waitMs: Int = 800) -> String {
-    usleep(UInt32(max(0, waitMs)) * 1000)
-    let after = collectTexts()
-    let changed = before != after
+    let deadline = Date().addingTimeInterval(Double(max(0, waitMs)) / 1000.0)
+    var after = collectTexts()
+    var ok = false
+    while true {
+        let joined = after.joined(separator: "\n")
+        let cond = (expectSubs.isEmpty && expectNotSubs.isEmpty) ? (after != before) : (expectSubs.allSatisfy { joined.contains($0) } && expectNotSubs.allSatisfy { !joined.contains($0) })
+        ok = cond
+        if ok { break }
+        if Date() >= deadline { break }
+        usleep(100_000)
+        after = collectTexts()
+    }
+    let changed = after != before
     let added = after.filter { !before.contains($0) }.prefix(5).map(esc)
     let removed = before.filter { !after.contains($0) }.prefix(5).map(esc)
-    let s = "{\"changed\":\(changed ? "true" : "false"),\"added\":[\(added.map { "\"\($0)\"" }.joined(separator: ","))],\"removed\":[\(removed.map { "\"\($0)\"" }.joined(separator: ","))]}"
+    let s = "{\"ok\":\(ok ? "true" : "false"),\"changed\":\(changed ? "true" : "false"),\"added\":[\(added.map { "\"\($0)\"" }.joined(separator: ","))],\"removed\":[\(removed.map { "\"\($0)\"" }.joined(separator: ","))]}"
+    lastVerifyOK = ok
     if !jsonOnly { print(s) }
     return s
 }
@@ -942,3 +962,4 @@ case "key":
 default:
     fail("未知命令")
 }
+if let vok = lastVerifyOK, !vok { exit(1) }

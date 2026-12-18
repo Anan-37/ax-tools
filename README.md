@@ -12,10 +12,10 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax <App> --menus      # 连菜单栏一起读
 ./ax <App> --limit 500  # 最多收集 500 个可点元素（默认 3000）
 ./ax find <App> <名字> [--role AXLink]   # 按名字/角色找元素，输出 ref
-./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
-./ax click-at <App> <x> <y> [--verify [--wait ms]] [--double] [--right] [--json]
-./ax type <App> <文本> [--window <号>] [--verify] [--json]   # 打字；中文走剪贴板+⌘V，随后还原剪贴板
-./ax key <App> <组合> [--window <号>] [--verify] [--json]   # 例：ax key Safari cmd+l / ax key 计算器 return
+./ax click <App> <ref|名字> [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-restore] [--json]
+./ax click-at <App> <x> <y> [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--double] [--right] [--json]
+./ax type <App> <文本> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--json]   # 打字；中文走剪贴板+⌘V，随后还原剪贴板
+./ax key <App> <组合> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--json]   # 例：ax key Safari cmd+l / ax key 计算器 return
 ./ax pos                          # 打印光标坐标
 ./ax move <x> <y>                 # 移动光标
 ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] [--window <号>]   # 从 A 拖到 B；加 --window 时坐标是窗口截图 px
@@ -37,10 +37,10 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
 - `type` 通过剪贴板粘贴文本（中英文都可以，原剪贴板会还回去）；`key` 按一次键或快捷键，修饰键支持 cmd / shift / ctrl / alt(opt) / fn，用 `+` 连接（如 `cmd+shift+t`），键名有 a-z、0-9、return、tab、space、esc、delete、方向键、F1-F12 等。
 - `type` / `key` 传了 `--window` 会先让它到前台、设为 Main/Focused 窗口并 AXRaise，再送键盘；TextEdit 双文档下用 --window 分别投向两个窗口实测都能准确落到目标。不传则把该 App 激活到前台再发。
-- `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
+- `--verify` 点完后轮询重读界面（每 100ms 一次）：默认等到文本变了就 ok；用 `--expect <文字>` 等它出现、`--expect-not <文字>` 等它消失（可多次，全部满足才算 ok）。JSON 的 verify 对象有 `ok` / `changed` / `added` / `removed`
 - `--no-restore` 不恢复光标（`click` / `drag` 都支持）
 - `--json` 只输出一行 JSON（`click` 输出元素 JSON，`click-at` 输出点击结果 JSON），便于脚本解析；默认 follow 的 `follow` 对象和 `--verify` 的 `verify` 对象也合并在这同一个 JSON 对象里（不再多打一行）。
-- `--wait ms` 配合 `--verify`：点完等多少毫秒再重读，默认 800
+- `--wait ms` 配合 `--verify`：最长等多少毫秒（轮询，满足即刻返回），默认 800；到点不满足则 `ok:false` 且进程 exit 1。`--expect` 自动带上 verify
 - `--double` / `--right` 只在 `click-at` 生效：双击 / 右键
 - `drag --verify` 用「拖前/拖后截图像素对比」判断有没有变化，是近似值
 - 权限：读和点要「辅助功能」；`pos/move/drag/scroll` 要「输入监控」或「辅助功能」（系统设置 → 隐私与安全性）；`shot` 要「屏幕录制」
