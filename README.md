@@ -36,7 +36,7 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 - `ax windows` 只列普通（layer 0）、至少 40×40 的窗口，`在屏` 列是 on/off；--json 输出 `{"windows":[...]}`。
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
 - `type` 通过剪贴板粘贴文本（中英文都可以，原剪贴板会还回去）；`key` 按一次键或快捷键，修饰键支持 cmd / shift / ctrl / alt(opt) / fn，用 `+` 连接（如 `cmd+shift+t`），键名有 a-z、0-9、return、tab、space、esc、delete、方向键、F1-F12 等。
-- `type` / `key` 传了 `--window` 会先抬该窗口、把键盘给它；不传则让该 App 到前台（App 本来就在前台不会打扰）再发。多个同 App 窗口时 `--window` 的键盘定位在 TextEdit 多文档实测不稳，常见单窗口没问题。
+- `type` / `key` 传了 `--window` 会先让它到前台、设为 Main/Focused 窗口并 AXRaise，再送键盘；TextEdit 双文档下用 --window 分别投向两个窗口实测都能准确落到目标。不传则把该 App 激活到前台再发。
 - `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
 - `--no-restore` 不恢复光标（`click` / `drag` 都支持）
 - `--json` 只输出一行 JSON（`click` 输出元素 JSON，`click-at` 输出点击结果 JSON），便于脚本解析；默认 follow 的 `follow` 对象和 `--verify` 的 `verify` 对象也合并在这同一个 JSON 对象里（不再多打一行）。
