@@ -140,11 +140,15 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax click-at <App> <x> <y> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-follow]
   ./ax type <App> <文本> [--window <号>] [--verify] [--json]     # 打字（中文走剪贴板+⌘V，完事还原剪贴板）
   ./ax key <App> <组合> [--window <号>] [--verify] [--json]    # 例：ax key Safari cmd+l / ax key 计算器 return
+  ./ax keydown <App> <组合> [--window <号>] [--json]          # 按住不松（组合例 shift+a）；之后用同一个组合 keyup 松开
+  ./ax keyup <App> <组合> [--window <号>] [--json]
+  ./ax mousedown | mouseup [--right|--middle] [--at <x> <y>] [--json]  # 在当前指针处按住/松开（全局坐标）
+  ./ax apps [--json] | ./ax launch|activate|show <App> [--json]  # 列运行中App / 打开 / 置前 / 取消最小化+置前
   ./ax hover <App> <ref|名字> [--window 号] [--json]          # 把鼠标移到元素中心悬停（不恢复，指针留那）
   ./ax actions <App> <ref|名字> [--window 号] [--json]        # 列该元素支持的全部 AX action
   ./ax action <App> <ref|名字> <AXAction> [--verify] [--json] # 执行一个 AX action（例 AXPress/AXShowMenu）
   ./ax setval <App> <ref|名字> <文本> [--verify] [--json]     # 直接写 AXValue（控件可写才行）
-  ./ax select <App> <ref|名字> <文本> [--json]                # 选中 AXValue 里第一次出现的文本（UTF-16 range）
+  ./ax select <App> <ref|名字> <文本> [--prefix 文] [--suffix 文] [--cursor before|after] [--window 号] [--json]  # 选中文字，或 --cursor 设零长光标
   ./ax at <App> <x> <y> [--window <号>] [--json]             # 这个坐标下是什么 AX 元素（--window 时是窗口截图像素）
   ./ax waitfor <App> <文字> [--window <号>] [--timeout ms] [--role AX...] [--json]  # 等元素出现；AXObserver 通知+0.2s fallback，默认5s
   # --verify 轮询最多 --wait ms（默认800，每100ms）：文本变了才 ok；--expect 文/--expect-not 文 等到出现/消失；超时 ok:false 退出1
@@ -169,7 +173,7 @@ if let first = argv.first, first == "-h" || first == "--help" {
 }
 
 // 纯鼠标命令：不需要 App，直接执行
-let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale", "grid", "log", "ocr"]
+let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale", "grid", "log", "ocr", "mousedown", "mouseup", "apps", "launch", "activate", "show"]
 if let first = argv.first, appFreeCommands.contains(first) {
     runAppFree(first, Array(argv.dropFirst(1)))
 }
@@ -393,6 +397,83 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
             guard p.terminationStatus == 0 else { fail("截图失败（退出码 \(p.terminationStatus)，需要「屏幕录制」权限？）") }
             print(path)
         }
+    case "apps":
+        let aj = args.contains("--json")
+        let all = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        if aj {
+            let rows: [[String: Any]] = all.map { a in
+                ["name": a.localizedName ?? "", "bundleId": a.bundleIdentifier ?? "", "pid": Int(a.processIdentifier), "active": a.isActive, "hidden": a.isHidden]
+            }
+            if let d = try? JSONSerialization.data(withJSONObject: ["apps": rows]), let s = String(data: d, encoding: .utf8) { print(s) }
+        } else {
+            for a in all { print("\(a.processIdentifier)  \(a.localizedName ?? "?")  \(a.bundleIdentifier ?? "")  \(a.isActive ? "active" : "")") }
+        }
+        exit(0)
+    case "launch", "activate", "show":
+        guard let an = args.first(where: { !$0.hasPrefix("--") }) else { fail("用法: ./ax \(cmd) <App> [--json]") }
+        let aj = args.contains("--json")
+        let low = an.lowercased()
+        func findLaunchApp() -> NSRunningApplication? {
+            let rs = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+            return rs.first(where: { $0.bundleIdentifier == an }) ?? rs.first(where: { ($0.localizedName ?? "") == an })
+                ?? rs.first(where: { ($0.localizedName ?? "").lowercased() == low })
+                ?? rs.first(where: { ($0.localizedName ?? "").lowercased().contains(low) })
+                ?? rs.first(where: { ($0.bundleIdentifier ?? "").lowercased().contains(low) })
+        }
+        var tr = findLaunchApp()
+        if tr == nil && cmd == "launch" {
+            let pp = Process()
+            pp.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            pp.arguments = ["-a", an]
+            do { try pp.run(); pp.waitUntilExit() } catch { fail("启动 open -a 失败：\(error)") }
+            if pp.terminationStatus == 0 {
+                for _ in 0..<50 { usleep(100_000); tr = findLaunchApp(); if tr != nil { break } }
+                if tr == nil {
+                    if aj { print("{\"ok\":true,\"app\":\"\(esc(an))\",\"launched\":true}") } else { print("launch → \(an) (已请求启动)") }
+                    exit(0)
+                }
+            }
+            for _ in 0..<20 { usleep(100_000); tr = findLaunchApp(); if tr != nil { break } }
+        }
+        guard let ta = tr else { fail("找不到/打不开 App：\(an)") }
+        if cmd == "show" {
+            ta.unhide()
+            let tax = AXUIElementCreateApplication(ta.processIdentifier)
+            var val: CFTypeRef? = nil
+            if AXUIElementCopyAttributeValue(tax, kAXWindowsAttribute as CFString, &val) == .success, let ws = val as? [AXUIElement] {
+                for w in ws { _ = AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
+            }
+        }
+        if cmd != "launch" || !ta.isActive { ta.activate(options: []) }
+        if aj { print("{\"ok\":true,\"app\":\"\(esc(ta.localizedName ?? an))\",\"pid\":\(ta.processIdentifier),\"bundleId\":\"\(esc(ta.bundleIdentifier ?? ""))\"}") }
+        else { print("\(cmd) → \(ta.localizedName ?? an) (pid \(ta.processIdentifier))") }
+        exit(0)
+    case "mousedown", "mouseup":
+        var mbtn: CGMouseButton = .left
+        var mkind = "left"
+        var mat: CGPoint? = nil
+        var mjson = false
+        var mi = 0
+        while mi < args.count {
+            if args[mi] == "--right" { mbtn = .right; mkind = "right" }
+            else if args[mi] == "--middle" { mbtn = .center; mkind = "middle" }
+            else if args[mi] == "--json" { mjson = true }
+            else if args[mi] == "--at" {
+                guard mi + 2 < args.count else { fail("--at 需要 x y") }
+                mat = CGPoint(x: num(args[mi + 1]), y: num(args[mi + 2])); mi += 2
+            } else { fail("用法: ./ax mousedown|mouseup [--right|--middle] [--at <x> <y>] [--json]") }
+            mi += 1
+        }
+        if let p = mat { moveCursor(p); usleep(40000) }
+        let mp = CGEvent(source: nil)!.location
+        let down = cmd == "mousedown"
+        let mt: CGEventType = mbtn == .left ? (down ? .leftMouseDown : .leftMouseUp) : (mbtn == .right ? (down ? .rightMouseDown : .rightMouseUp) : (down ? .otherMouseDown : .otherMouseUp))
+        guard let me = CGEvent(mouseEventSource: nil, mouseType: mt, mouseCursorPosition: mp, mouseButton: mbtn) else { fail("创建鼠标事件失败") }
+        me.setIntegerValueField(.mouseEventClickState, value: 1)
+        me.post(tap: .cghidEventTap)
+        if mjson { print("{\"ok\":true,\"action\":\"\(cmd)\",\"button\":\"\(mkind)\",\"x\":\(mp.x),\"y\":\(mp.y)}") }
+        else { print("\(cmd) \(mkind) at (\(mp.x),\(mp.y))") }
+        exit(0)
     default:
         fail("未知命令：\(cmd)")
     }
@@ -440,7 +521,7 @@ func drawGrid(raw: String, out: String, scale: CGFloat) -> String? {
     return out
 }
 
-let subcommands = ["find", "click", "click-at", "at", "waitfor", "windows", "type", "key", "actions", "action", "setval", "select", "hover"]
+let subcommands = ["find", "click", "click-at", "at", "waitfor", "windows", "type", "key", "keydown", "keyup", "actions", "action", "setval", "select", "hover"]
 var mode = "read"
 var appName = argv[0]
 var rest: [String] = []
@@ -483,6 +564,9 @@ var followAnyWindow = false
 var noFollow = false
 var followWaitMs = 500
 var keyTokens: [String] = []
+var selectPrefix: String? = nil
+var selectSuffix: String? = nil
+var selectCursor: String? = nil
 
 var k = 0
 while k < rest.count {
@@ -517,6 +601,12 @@ while k < rest.count {
             else if let n = UInt32(raw) { windowIdOption = n }
             else { fail("--window 需要窗口号，或 latest（先用 ax windows <App> 看）") }
         } else { fail("--window 需要窗口号（先用 ax windows <App> 看）") }
+    case "--prefix":
+        if k + 1 < rest.count { selectPrefix = rest[k + 1]; k += 1 } else { fail("--prefix 需要文字") }
+    case "--suffix":
+        if k + 1 < rest.count { selectSuffix = rest[k + 1]; k += 1 } else { fail("--suffix 需要文字") }
+    case "--cursor":
+        if k + 1 < rest.count, rest[k + 1] == "before" || rest[k + 1] == "after" { selectCursor = rest[k + 1]; k += 1 } else { fail("--cursor 需要 before 或 after") }
     case "--follow": followNewWindow = true
     case "--follow-any": followAnyWindow = true
     case "--no-follow": noFollow = true
@@ -530,7 +620,7 @@ while k < rest.count {
             if clickX == nil { clickX = Double(rest[k]) } else if clickY == nil { clickY = Double(rest[k]) }
         } else if mode == "type" {
             if let t = target { target = t + " " + rest[k] } else { target = rest[k] }
-        } else if mode == "key" {
+        } else if mode == "key" || mode == "keydown" || mode == "keyup" {
             keyTokens.append(rest[k])
         } else if mode == "actions" {
             if target == nil { target = rest[k] }
@@ -1228,6 +1318,35 @@ let parts = comboRaw.split(separator: "+").map { String($0) }
     } else if !verify { print("key \(comboRaw) -> \(appName)") }
     axLog("key", app: appName, window: focusedWindow?.id, target: comboRaw, ok: true, verifyOk: lastVerifyOK)
 
+case "keydown", "keyup":
+    guard !keyTokens.isEmpty else { fail("用法: ./ax keydown <App> <组合> | ./ax keyup <App> <组合>（例: cmd+shift+a、shift、return）") }
+    let kdRaw = keyTokens.joined(separator: "+")
+    if dangerFlag { dangerGate(mode, appName, focusedWindow?.id, kdRaw, "在 \(appName) \(mode): \(kdRaw)") }
+    let kdParts = kdRaw.split(separator: "+").map { String($0) }
+    guard let kdLast = kdParts.last, !kdLast.isEmpty else { fail("按键组合为空") }
+    let kdName = normalizeKeyName(kdLast)
+    let kdDown = mode == "keydown"
+    var kdFlags: CGEventFlags = []
+    if kdParts.count == 1, let mf = keyModifierMap[kdName.lowercased()] {
+        let modCode: [String: CGKeyCode] = ["cmd": CGKeyCode(kVK_Command), "command": CGKeyCode(kVK_Command), "⌘": CGKeyCode(kVK_Command), "shift": CGKeyCode(kVK_Shift), "⇧": CGKeyCode(kVK_Shift), "ctrl": CGKeyCode(kVK_Control), "control": CGKeyCode(kVK_Control), "⌃": CGKeyCode(kVK_Control), "alt": CGKeyCode(kVK_Option), "opt": CGKeyCode(kVK_Option), "option": CGKeyCode(kVK_Option), "⌥": CGKeyCode(kVK_Option)]
+        guard let mc = modCode[kdName.lowercased()] else { fail("这个修饰键不支持按住：\(kdLast)") }
+        prepareKeyboardTarget()
+        sendKeyEvent(mc, down: kdDown, flags: mf, app: app, global: true)
+    } else {
+        for p in kdParts.dropLast() {
+            guard let m = keyModifierMap[p.lowercased()] else { fail("不认得这个修饰键：\(p)") }
+            kdFlags.insert(m)
+        }
+        guard let code = keyCodeMap[kdName] else { fail("不认得这个键：\(kdLast)") }
+        prepareKeyboardTarget()
+        sendKeyEvent(code, down: kdDown, flags: kdFlags, app: app, global: true)
+    }
+    if jsonOnly {
+        var line = "{\"key\":\"\(esc(kdRaw))\",\"app\":\"\(esc(appName))\",\"direction\":\"\(kdDown ? "down" : "up")\""
+        if let w = focusedWindow { line += ",\"window\":\(w.id)" }
+        print(line + "}")
+    } else { print("\(mode) \(kdRaw) -> \(appName)") }
+    axLog(mode, app: appName, window: focusedWindow?.id, target: kdRaw, ok: true)
 case "hover":
     guard let t = target, !t.isEmpty else { fail("用法: ./ax hover <App> <ref|名字> [--window 号] [--verify] [--json]") }
     guard let it = resolveItem(t) else { fail("没找到这个元素：\(t)") }
@@ -1274,20 +1393,37 @@ case "setval":
     else { print("setval ✓ ref \(it.ref) \(it.role) 「\(it.name)」 (\(txt.count) chars)") }
     axLog("setval", app: appName, window: focusedWindow?.id, target: "\(txt.count) chars", ok: true, verifyOk: lastVerifyOK)
 case "select":
-    guard let t = target, !t.isEmpty, !bodyParts.isEmpty else { fail("用法: ./ax select <App> <ref|名字> <文本> [--window 号] [--json]") }
+    guard let t = target, !t.isEmpty, !bodyParts.isEmpty else { fail("用法: ./ax select <App> <ref|名字> <文本> [--prefix 文] [--suffix 文] [--cursor before|after] [--window 号] [--json]") }
     let needle = bodyParts.joined(separator: " ")
     guard let it = resolveItem(t) else { fail("没找到这个元素：\(t)") }
     guard let val = attr(it.el, kAXValueAttribute) else { fail("这个元素没有可读的 AXValue，不能 select") }
-    let r = (val as NSString).range(of: needle)
-    if r.location == NSNotFound { fail("在 AXValue 里找不到要选的文字：\(needle.prefix(60))") }
-    var rng = CFRange(location: r.location, length: r.length)
+    let ns = val as NSString
+    let pre = selectPrefix ?? "", suf = selectSuffix ?? ""
+    let preLen = (pre as NSString).length, sufLen = (suf as NSString).length
+    var r = NSRange(location: NSNotFound, length: 0)
+    var from = 0
+    while from <= ns.length {
+        let q = ns.range(of: needle, options: [], range: NSRange(location: from, length: ns.length - from))
+        if q.location == NSNotFound { break }
+        var ok = true
+        if preLen > 0 { ok = q.location >= preLen && ns.substring(with: NSRange(location: q.location - preLen, length: preLen)) == pre }
+        if ok && sufLen > 0 { let after = q.location + q.length; ok = after + sufLen <= ns.length && ns.substring(with: NSRange(location: after, length: sufLen)) == suf }
+        if ok { r = q; break }
+        from = q.location + max(q.length, 1)
+    }
+    if r.location == NSNotFound { fail("在 AXValue 里找不到符合上下文的文字：\(needle.prefix(60))") }
+    let cur = selectCursor ?? ""
+    var loc = r.location, len = r.length
+    if cur == "before" { len = 0 } else if cur == "after" { loc = r.location + r.length; len = 0 }
+    var rng = CFRange(location: loc, length: len)
     guard let av = AXValueCreate(.cfRange, &rng) else { fail("创建范围失败") }
     let sle = AXUIElementSetAttributeValue(it.el, kAXSelectedTextRangeAttribute as CFString, av)
     if sle != .success { fail("设置 selected text range 失败（AXError \(sle.rawValue)）") }
     let got = attr(it.el, kAXSelectedTextAttribute) ?? ""
-    if got != needle { fail("已设选区但读回的 selectedText 不同（\(got.count) vs \(needle.count)）；该 App 可能不支持 AX 选区") }
-    if jsonOnly { print("{\"ok\":true,\"ref\":\(it.ref),\"role\":\"\(esc(it.role))\",\"location\":\(r.location),\"length\":\(r.length),\"selectedChars\":\(needle.count)}") }
-    else { print("select ✓ ref \(it.ref) 「\(needle)」 UTF-16 [\(r.location),+\(r.length)]") }
+    if cur.isEmpty { if got != needle { fail("已设选区但读回的 selectedText 不同（\(got.count) vs \(needle.count)）；该 App 可能不支持 AX 选区") } }
+    else if got != "" { fail("设了光标但读回 selectedText 不是空（\(got.count) chars）") }
+    if jsonOnly { print("{\"ok\":true,\"ref\":\(it.ref),\"role\":\"\(esc(it.role))\",\"location\":\(loc),\"length\":\(len),\"selectedChars\":\(got.count)}") }
+    else { print("select ✓ ref \(it.ref) 「\(needle)」 UTF-16 [\(loc),+\(len)]\(pre.isEmpty ? "" : " prefix✓")\(suf.isEmpty ? "" : " suffix✓")\(cur.isEmpty ? "" : " cursor " + cur)") }
     axLog("select", app: appName, window: focusedWindow?.id, target: "\(needle.count) chars", ok: true)
 default:
     fail("未知命令")

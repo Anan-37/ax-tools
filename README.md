@@ -17,10 +17,13 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax click-at <App> <x> <y> [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--double] [--right] [--json]
 ./ax type <App> <文本> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--json]   # 打字；中文走剪贴板+⌘V，随后还原剪贴板
 ./ax key <App> <组合> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--json]   # 例：ax key Safari cmd+l / ax key 计算器 return
+./ax keydown <App> <组合> [--window <号>] [--json]   # 按住不松（例 shift+a），之后 ax keyup 同一个组合松开
+./ax mousedown | mouseup [--right|--middle] [--at <x> <y>] [--json]   # 在当前指针处按住/松开鼠标（全局逻辑坐标）
+./ax apps [--json] | ./ax launch|activate|show <App> [--json]   # 列运行 App / 打开 / 置前 / 取消最小化+置前
 ./ax actions <App> <ref|名字> [--window <号>] [--json]   # 列该元素原生的 AX actions（如 AXPress / AXShowMenu）
 ./ax action <App> <ref|名字> <AXAction> [--window <号>] [--verify] [--json]   # 执行一个原生 AX action
 ./ax setval <App> <ref|名字> <文本> [--window <号>] [--verify] [--json]   # 直接写 AXValue（只对可写控件有效）
-./ax select <App> <ref|名字> <文本> [--window <号>] [--json]   # 设 AXSelectedTextRange 选中 AXValue 里第一次出现的文本
+./ax select <App> <ref|名字> <文本> [--prefix 文] [--suffix 文] [--cursor before|after] [--window <号>] [--json]   # 默认选第一次出现；--prefix/--suffix 限定上下文（要把空格一起写）；--cursor 设 0 长光标
 ./ax at <App> <x> <y> [--window <号>] [--json]   # 这个坐标下是什么 AX 元素；--window 时 x,y 是窗口截图 px
 ./ax waitfor <App> <文字> [--window <号>] [--timeout ms] [--role AX...] [--json]   # 等元素出现，默认最多 5000ms
 ./ax hover <App> <ref|名字> [--window <号>] [--json]       # 把鼠标移到元素中心悬停（指针留那，不自动恢复）
@@ -39,6 +42,7 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ```
 
 - `App` 用显示名，如 `抖音`、`ChatGPT`
+- select 的 --prefix/--suffix 是严格紧邻的上下文（含空格；例 --prefix 'alpha '）；--cursor before|after 设 0 长选区。keydown/keyup 要写同一个组合（如 shift+a），分开打 keydown shift 再 keydown a 不会被识别为 Shift+a。mousedown/mouseup 是全局鼠标，用当前光标位置或 --at；不涉及 --window。apps/launch/activate/show 是 App 级操作；launch 调 /usr/bin/open -a（本地化显示名如「预览」可能不识，用可被 LaunchServices 接受的 App 名如 Preview）。
 - `--window <号>`：先用 `./ax windows <App>` 拿窗口号。读树、find、click、click-at、verify、type、key 都被限制在这一个窗口；窗口号不是这个 App 的会直接报错。`drag` / `scroll` 也支持 --window（此时坐标是窗口截图像素；scroll 不给 --at 就用窗口中心）。
 - click / click-at 默认自动找新窗：点前记窗口号，点后每 40ms 看一次、最多等 500ms（--follow-wait <毫秒> 可调，0–5000）；同 App 和跨 App 新窗都看，会打印 `→ 新窗口 #号 《标题》 所属App`。**只有 1 个可信候选**（同 App、点前/点后的前台 App、或该 App 的主/焦点窗口）才把 latest 写给新窗所属 App 的 `--window latest`；多个候选或都不可信时只打印候选，不写 latest。`--no-follow` 关闭；跨 App 新窗若 500ms 后才出会漏（可把 --follow-wait 调大）。
 - `shot --window <号>` 的输出会打印 `frame=… pt image=… px scale=…`；`click-at --window` 吃的是这张窗口截图的像素坐标，工具自己换算，不用再除 2（Retina）。`shot` 窗口截图用 `screencapture -o -l`（无阴影）。
