@@ -490,20 +490,20 @@ func followFindNew(app: NSRunningApplication, axApp: AXUIElement, before: Set<CG
     return nil
 }
 
-func doFollow(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool) {
+func doFollow(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool) -> String {
     guard let w = followFindNew(app: app, axApp: axApp, before: before, any: any) else {
-        if jsonOnly { print("{\"follow\":{\"found\":false}}") } else { print("follow: 没有看到新窗口") }
-        return
+        if !jsonOnly { print("follow: 没有看到新窗口") }
+        return "{\"found\":false}"
     }
     try? String(w.id).write(toFile: latestWindowFilePath(w.ownerPid), atomically: true, encoding: .utf8)
     let ownerName = NSRunningApplication(processIdentifier: w.ownerPid)?.localizedName ?? ""
-    if jsonOnly { print("{\"follow\":{\"found\":true,\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"owner\":\"\(esc(ownerName))\",\"ownerPid\":\(w.ownerPid)}}") }
-    else {
+    let j = "{\"found\":true,\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"owner\":\"\(esc(ownerName))\",\"ownerPid\":\(w.ownerPid)}"
+    if !jsonOnly {
         print("→ 新窗口 #\(w.id) 《\(w.title)》 \(ownerName)")
         print(ownerName.isEmpty ? "以后可用 ax <该App> --window latest 使用它" : "以后可用 ax \(ownerName) --window latest 使用它")
     }
+    return j
 }
-
 
 let interactiveRoles: Set<String> = [
     "AXLink", "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox",
@@ -611,15 +611,16 @@ func collectTexts() -> [String] {
     return out
 }
 
-func verifyChange(before: [String], waitMs: Int = 800) {
+func verifyChange(before: [String], waitMs: Int = 800) -> String {
     usleep(UInt32(max(0, waitMs)) * 1000)
     let after = collectTexts()
     let changed = before != after
     let added = after.filter { !before.contains($0) }.prefix(5).map(esc)
     let removed = before.filter { !after.contains($0) }.prefix(5).map(esc)
-    print("{\"changed\":\(changed ? "true" : "false"),\"added\":[\(added.map { "\"\($0)\"" }.joined(separator: ","))],\"removed\":[\(removed.map { "\"\($0)\"" }.joined(separator: ","))]}")
+    let s = "{\"changed\":\(changed ? "true" : "false"),\"added\":[\(added.map { "\"\($0)\"" }.joined(separator: ","))],\"removed\":[\(removed.map { "\"\($0)\"" }.joined(separator: ","))]}"
+    if !jsonOnly { print(s) }
+    return s
 }
-
 func findItems(name: String, role: String?) -> [Item] {
     items.filter {
         (role == nil || $0.role == role!) &&
@@ -678,9 +679,17 @@ case "click":
     let before = verify ? collectTexts() : []
     let beforeWins = (followNewWindow || followAnyWindow) ? followSpaceIDs(app: app, axApp: axApp, any: followAnyWindow) : Set<CGWindowID>()
     physicalClick(x: it.x + it.w / 2, y: it.y + it.h / 2, restore: restorePointer, quiet: jsonOnly)
-    print(itemJSON(it))
-    if verify { verifyChange(before: before, waitMs: verifyWaitMs) }
-    if followNewWindow || followAnyWindow { doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow) }
+    if !jsonOnly { print(itemJSON(it)) }
+    var verifyJSON: String? = nil
+    if verify { verifyJSON = verifyChange(before: before, waitMs: verifyWaitMs) }
+    var followJSON: String? = nil
+    if followNewWindow || followAnyWindow { followJSON = doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow) }
+    if jsonOnly {
+        var line = itemJSON(it); line.removeLast()
+        if let v = verifyJSON { line += ",\"verify\":\(v)" }
+        if let f = followJSON { line += ",\"follow\":\(f)" }
+        print(line + "}")
+    }
 case "click-at":
     guard let x = clickX, let y = clickY else { fail("用法: ./ax click-at <App> <x> <y>") }
     var screenX = x
@@ -690,20 +699,29 @@ case "click-at":
         if x < 0 || y < 0 || x >= Double(iw) || y >= Double(ih) { fail("窗口坐标超出：window \(wi.id) 截图是 \(iw)x\(ih) px（0-based）") }
         screenX = wi.x + x * wi.w / Double(iw)
         screenY = wi.y + y * wi.h / Double(ih)
-        print("window \(wi.id) pixel (\(x),\(y)) -> screen (\(screenX),\(screenY))")
+        if !jsonOnly { print("window \(wi.id) pixel (\(x),\(y)) -> screen (\(screenX),\(screenY))") }
     }
     let before = verify ? collectTexts() : []
     let beforeWins = (followNewWindow || followAnyWindow) ? followSpaceIDs(app: app, axApp: axApp, any: followAnyWindow) : Set<CGWindowID>()
     physicalClick(x: screenX, y: screenY, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick, quiet: jsonOnly)
+    var clickedLine: String? = nil
     if jsonOnly {
         if focusedWindow != nil {
-            print("{\"clicked\":true,\"x\":\(x),\"y\":\(y),\"screenX\":\(screenX),\"screenY\":\(screenY),\"double\":\(doubleClick ? "true" : "false"),\"right\":\(rightClick ? "true" : "false")}")
+            clickedLine = "{\"clicked\":true,\"x\":\(x),\"y\":\(y),\"screenX\":\(screenX),\"screenY\":\(screenY),\"double\":\(doubleClick ? "true" : "false"),\"right\":\(rightClick ? "true" : "false")}"
         } else {
-            print("{\"clicked\":true,\"x\":\(x),\"y\":\(y),\"double\":\(doubleClick ? "true" : "false"),\"right\":\(rightClick ? "true" : "false")}")
+            clickedLine = "{\"clicked\":true,\"x\":\(x),\"y\":\(y),\"double\":\(doubleClick ? "true" : "false"),\"right\":\(rightClick ? "true" : "false")}"
         }
     }
-    if verify { verifyChange(before: before, waitMs: verifyWaitMs) }
-    if followNewWindow || followAnyWindow { doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow) }
+    var verifyJSON: String? = nil
+    if verify { verifyJSON = verifyChange(before: before, waitMs: verifyWaitMs) }
+    var followJSON: String? = nil
+    if followNewWindow || followAnyWindow { followJSON = doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow) }
+    if jsonOnly {
+        var line = clickedLine!; line.removeLast()
+        if let v = verifyJSON { line += ",\"verify\":\(v)" }
+        if let f = followJSON { line += ",\"follow\":\(f)" }
+        print(line + "}")
+    }
 default:
     fail("未知命令")
 }

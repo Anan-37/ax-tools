@@ -35,7 +35,7 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
 - `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
 - `--no-restore` 不恢复光标（`click` / `drag` 都支持）
-- `--json` 只输出一行 JSON（`click` 输出元素 JSON，`click-at` 输出点击结果 JSON），便于脚本解析
+- `--json` 只输出一行 JSON（`click` 输出元素 JSON，`click-at` 输出点击结果 JSON），便于脚本解析；默认 follow 的 `follow` 对象和 `--verify` 的 `verify` 对象也合并在这同一个 JSON 对象里（不再多打一行）。
 - `--wait ms` 配合 `--verify`：点完等多少毫秒再重读，默认 800
 - `--double` / `--right` 只在 `click-at` 生效：双击 / 右键
 - `drag --verify` 用「拖前/拖后截图像素对比」判断有没有变化，是近似值
