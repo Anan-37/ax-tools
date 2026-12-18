@@ -14,6 +14,8 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax find <App> <名字> [--role AXLink]   # 按名字/角色找元素，输出 ref
 ./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
 ./ax click-at <App> <x> <y> [--verify [--wait ms]] [--double] [--right] [--json]
+./ax type <App> <文本> [--window <号>] [--verify] [--json]   # 打字；中文走剪贴板+⌘V，随后还原剪贴板
+./ax key <App> <组合> [--window <号>] [--verify] [--json]   # 例：ax key Safari cmd+l / ax key 计算器 return
 ./ax pos                          # 打印光标坐标
 ./ax move <x> <y>                 # 移动光标
 ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] [--window <号>]   # 从 A 拖到 B；加 --window 时坐标是窗口截图 px
@@ -28,11 +30,13 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ```
 
 - `App` 用显示名，如 `抖音`、`ChatGPT`
-- `--window <号>`：先用 `./ax windows <App>` 拿窗口号。读树、find、click、click-at、verify 都被限制在这一个窗口；窗口号不是这个 App 的会直接报错。`drag` / `scroll` 也支持 --window（此时坐标是窗口截图像素；scroll 不给 --at 就用窗口中心）。
+- `--window <号>`：先用 `./ax windows <App>` 拿窗口号。读树、find、click、click-at、verify、type、key 都被限制在这一个窗口；窗口号不是这个 App 的会直接报错。`drag` / `scroll` 也支持 --window（此时坐标是窗口截图像素；scroll 不给 --at 就用窗口中心）。
 - click / click-at 默认自动找新窗：点前记窗口号，点后每 80ms 看一次、看 1.2 秒；同 App 和跨 App 新窗都看，会打印 `→ 新窗口 #号 《标题》 所属App`。**只有 1 个可信候选**（同 App、点前/点后的前台 App、或该 App 的主/焦点窗口）才把 latest 写给新窗所属 App 的 `--window latest`；多个候选或都不可信时只打印候选，不写 latest。`--no-follow` 关闭；跨 App 新窗若 1.2 秒后才出会漏。
 - `shot --window <号>` 的输出会打印 `frame=… pt image=… px scale=…`；`click-at --window` 吃的是这张窗口截图的像素坐标，工具自己换算，不用再除 2（Retina）。`shot` 窗口截图用 `screencapture -o -l`（无阴影）。
 - `ax windows` 只列普通（layer 0）、至少 40×40 的窗口，`在屏` 列是 on/off；--json 输出 `{"windows":[...]}`。
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
+- `type` 通过剪贴板粘贴文本（中英文都可以，原剪贴板会还回去）；`key` 按一次键或快捷键，修饰键支持 cmd / shift / ctrl / alt(opt) / fn，用 `+` 连接（如 `cmd+shift+t`），键名有 a-z、0-9、return、tab、space、esc、delete、方向键、F1-F12 等。
+- `type` / `key` 传了 `--window` 会先抬该窗口、把键盘给它；不传则让该 App 到前台（App 本来就在前台不会打扰）再发。多个同 App 窗口时 `--window` 的键盘定位在 TextEdit 多文档实测不稳，常见单窗口没问题。
 - `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
 - `--no-restore` 不恢复光标（`click` / `drag` 都支持）
 - `--json` 只输出一行 JSON（`click` 输出元素 JSON，`click-at` 输出点击结果 JSON），便于脚本解析；默认 follow 的 `follow` 对象和 `--verify` 的 `verify` 对象也合并在这同一个 JSON 对象里（不再多打一行）。

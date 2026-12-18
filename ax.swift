@@ -12,6 +12,7 @@
 import Cocoa
 import ApplicationServices
 import ImageIO
+import Carbon.HIToolbox
 
 @_silgen_name("_AXUIElementGetWindow")
 func axGetWindowID(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -93,6 +94,8 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax find <App> <名字> [--window <号>] [--role AXLink]
   ./ax click <App> <ref|名字> [--window <号>] [--verify...] [--no-follow]
   ./ax click-at <App> <x> <y> [--window <号>] [--verify...] [--no-follow]
+  ./ax type <App> <文本> [--window <号>] [--verify] [--json]     # 打字（中文走剪贴板+⌘V，完事还原剪贴板）
+  ./ax key <App> <组合> [--window <号>] [--verify] [--json]    # 例：ax key Safari cmd+l / ax key 计算器 return
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
   ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
   # click/click-at 默认自动找新窗：点后1.2秒内（每80ms）看同App+跨App新窗；只有1个可信候选(同App/前台/主窗)才记 latest，多个候选只列不记；--no-follow 可关
@@ -327,7 +330,7 @@ func drawGrid(raw: String, out: String, scale: CGFloat) -> String? {
     return out
 }
 
-let subcommands = ["find", "click", "click-at", "windows"]
+let subcommands = ["find", "click", "click-at", "windows", "type", "key"]
 var mode = "read"
 var appName = argv[0]
 var rest: [String] = []
@@ -358,6 +361,7 @@ var latestWindowFlag = false
 var followNewWindow = false
 var followAnyWindow = false
 var noFollow = false
+var keyTokens: [String] = []
 
 var k = 0
 while k < rest.count {
@@ -390,6 +394,10 @@ while k < rest.count {
             if target == nil { target = rest[k] }
         } else if mode == "click-at" {
             if clickX == nil { clickX = Double(rest[k]) } else if clickY == nil { clickY = Double(rest[k]) }
+        } else if mode == "type" {
+            if let t = target { target = t + " " + rest[k] } else { target = rest[k] }
+        } else if mode == "key" {
+            keyTokens.append(rest[k])
         }
     }
     k += 1
@@ -576,6 +584,101 @@ func doFollow(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindo
         }
     }
     return j
+}
+
+
+let keyCodeMap: [String: CGKeyCode] = [
+    "a": CGKeyCode(kVK_ANSI_A), "s": CGKeyCode(kVK_ANSI_S), "d": CGKeyCode(kVK_ANSI_D), "f": CGKeyCode(kVK_ANSI_F),
+    "h": CGKeyCode(kVK_ANSI_H), "g": CGKeyCode(kVK_ANSI_G), "z": CGKeyCode(kVK_ANSI_Z), "x": CGKeyCode(kVK_ANSI_X),
+    "c": CGKeyCode(kVK_ANSI_C), "v": CGKeyCode(kVK_ANSI_V), "b": CGKeyCode(kVK_ANSI_B), "q": CGKeyCode(kVK_ANSI_Q),
+    "w": CGKeyCode(kVK_ANSI_W), "e": CGKeyCode(kVK_ANSI_E), "r": CGKeyCode(kVK_ANSI_R), "y": CGKeyCode(kVK_ANSI_Y),
+    "t": CGKeyCode(kVK_ANSI_T), "1": CGKeyCode(kVK_ANSI_1), "2": CGKeyCode(kVK_ANSI_2), "3": CGKeyCode(kVK_ANSI_3),
+    "4": CGKeyCode(kVK_ANSI_4), "6": CGKeyCode(kVK_ANSI_6), "5": CGKeyCode(kVK_ANSI_5), "=": CGKeyCode(kVK_ANSI_Equal),
+    "9": CGKeyCode(kVK_ANSI_9), "7": CGKeyCode(kVK_ANSI_7), "-": CGKeyCode(kVK_ANSI_Minus), "8": CGKeyCode(kVK_ANSI_8),
+    "0": CGKeyCode(kVK_ANSI_0), "]": CGKeyCode(kVK_ANSI_RightBracket), "o": CGKeyCode(kVK_ANSI_O), "u": CGKeyCode(kVK_ANSI_U),
+    "[": CGKeyCode(kVK_ANSI_LeftBracket), "i": CGKeyCode(kVK_ANSI_I), "p": CGKeyCode(kVK_ANSI_P), "return": CGKeyCode(kVK_Return),
+    "l": CGKeyCode(kVK_ANSI_L), "j": CGKeyCode(kVK_ANSI_J), "'": CGKeyCode(kVK_ANSI_Quote), "k": CGKeyCode(kVK_ANSI_K),
+    ";": CGKeyCode(kVK_ANSI_Semicolon), "\\": CGKeyCode(kVK_ANSI_Backslash), ",": CGKeyCode(kVK_ANSI_Comma), "/": CGKeyCode(kVK_ANSI_Slash),
+    "n": CGKeyCode(kVK_ANSI_N), "m": CGKeyCode(kVK_ANSI_M), ".": CGKeyCode(kVK_ANSI_Period), "tab": CGKeyCode(kVK_Tab),
+    "space": CGKeyCode(kVK_Space), "`": CGKeyCode(kVK_ANSI_Grave), "delete": CGKeyCode(kVK_Delete), "escape": CGKeyCode(kVK_Escape),
+    "left": CGKeyCode(kVK_LeftArrow), "right": CGKeyCode(kVK_RightArrow), "down": CGKeyCode(kVK_DownArrow), "up": CGKeyCode(kVK_UpArrow),
+    "home": CGKeyCode(kVK_Home), "end": CGKeyCode(kVK_End), "pageup": CGKeyCode(kVK_PageUp), "pagedown": CGKeyCode(kVK_PageDown),
+    "forwarddelete": CGKeyCode(kVK_ForwardDelete),
+    "f1": CGKeyCode(kVK_F1), "f2": CGKeyCode(kVK_F2), "f3": CGKeyCode(kVK_F3), "f4": CGKeyCode(kVK_F4),
+    "f5": CGKeyCode(kVK_F5), "f6": CGKeyCode(kVK_F6), "f7": CGKeyCode(kVK_F7), "f8": CGKeyCode(kVK_F8),
+    "f9": CGKeyCode(kVK_F9), "f10": CGKeyCode(kVK_F10), "f11": CGKeyCode(kVK_F11), "f12": CGKeyCode(kVK_F12)
+]
+let keyAliases = ["enter": "return", "esc": "escape", "backspace": "delete", "del": "delete", "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down"]
+let keyModifierMap: [String: CGEventFlags] = [
+    "cmd": .maskCommand, "command": .maskCommand, "⌘": .maskCommand,
+    "shift": .maskShift, "⇧": .maskShift,
+    "ctrl": .maskControl, "control": .maskControl, "⌃": .maskControl,
+    "alt": .maskAlternate, "opt": .maskAlternate, "option": .maskAlternate, "⌥": .maskAlternate,
+    "fn": .maskSecondaryFn
+]
+func normalizeKeyName(_ s: String) -> String {
+    let l = s.lowercased()
+    return keyAliases[l] ?? l
+}
+func sendKeyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, app: NSRunningApplication, global: Bool) {
+    guard let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down) else { fail("创建键盘事件失败") }
+    e.flags = flags
+    e.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+    if global { e.post(tap: .cghidEventTap) } else { e.postToPid(app.processIdentifier) }
+}
+func sendKeyboardCombo(code: CGKeyCode, flags: CGEventFlags, app: NSRunningApplication, global: Bool) {
+    sendKeyEvent(code, down: true, flags: flags, app: app, global: global)
+    usleep(20_000)
+    sendKeyEvent(code, down: false, flags: flags, app: app, global: global)
+}
+func prepareKeyboardTarget() {
+    if focusedWindow != nil {
+        app.activate(options: [])
+        usleep(150_000)
+        _ = AXUIElementSetAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, walkRoot)
+        _ = AXUIElementSetAttributeValue(walkRoot, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementPerformAction(walkRoot, kAXRaiseAction as CFString)
+        usleep(180_000)
+        return
+    }
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
+        app.activate(options: [])
+        usleep(260_000)
+        if !jsonOnly { print("注意：没传 --window，已激活 \(appName) 到前台（键盘事件只到前台）") }
+    }
+}
+func snapshotPasteboard() -> [[NSPasteboard.PasteboardType: Data]] {
+    var out: [[NSPasteboard.PasteboardType: Data]] = []
+    if let its = NSPasteboard.general.pasteboardItems {
+        for it in its {
+            var d: [NSPasteboard.PasteboardType: Data] = [:]
+            for t in it.types { if let data = it.data(forType: t) { d[t] = data } }
+            out.append(d)
+        }
+    }
+    return out
+}
+func restorePasteboard(_ saved: [[NSPasteboard.PasteboardType: Data]]) {
+    NSPasteboard.general.clearContents()
+    if saved.isEmpty { return }
+    var its: [NSPasteboardItem] = []
+    for d in saved {
+        let it = NSPasteboardItem()
+        for (t, data) in d { it.setData(data, forType: t) }
+        its.append(it)
+    }
+    NSPasteboard.general.writeObjects(its)
+}
+func typeViaPasteboard(_ text: String, app: NSRunningApplication, global: Bool) {
+    let pb = NSPasteboard.general
+    let saved = snapshotPasteboard()
+    pb.clearContents()
+    pb.setString(text, forType: .string)
+    let mineCount = pb.changeCount
+    usleep(80_000)
+    sendKeyboardCombo(code: CGKeyCode(kVK_ANSI_V), flags: .maskCommand, app: app, global: global)
+    usleep(300_000)
+    if pb.changeCount == mineCount { restorePasteboard(saved) } else { fputs("ax: 剪贴板已被别人改过，没还原（不改回去）\n", stderr) }
 }
 
 let interactiveRoles: Set<String> = [
@@ -797,6 +900,45 @@ case "click-at":
         if let f = followJSON { line += ",\"follow\":\(f)" }
         print(line + "}")
     }
+
+case "type":
+    guard let txt = target, !txt.isEmpty else { fail("用法: ./ax type <App> <文本> [--window <号>]") }
+    let before = verify ? collectTexts() : []
+    prepareKeyboardTarget()
+    typeViaPasteboard(txt, app: app, global: true)
+    var verifyJSON: String? = nil
+    if verify { verifyJSON = verifyChange(before: before, waitMs: verifyWaitMs) }
+    if jsonOnly {
+        var line = "{\"typed\":\(txt.count),\"app\":\"\(esc(appName))\""
+        if let w = focusedWindow { line += ",\"window\":\(w.id)" }
+        if let v = verifyJSON { line += ",\"verify\":\(v)" }
+        print(line + "}")
+    } else if !verify {
+        print("typed \(txt.count) chars -> \(appName) (paste, clipboard restored)")
+    }
+case "key":
+    guard !keyTokens.isEmpty else { fail("用法: ./ax key <App> <组合>（例：cmd+l / cmd+shift+t / return）") }
+    let comboRaw = keyTokens.joined(separator: "+")
+    let parts = comboRaw.split(separator: "+").map { String($0) }
+    guard let klast = parts.last, !klast.isEmpty else { fail("按键组合为空") }
+    let keyName = normalizeKeyName(klast)
+    guard let code = keyCodeMap[keyName] else { fail("不认得这个键：\(klast)（有 a-z、0-9、return、tab、space、esc、delete、方向键、F1-F12 等）") }
+    var flags: CGEventFlags = []
+    for p in parts.dropLast() {
+        guard let m = keyModifierMap[p.lowercased()] else { fail("不认得这个修饰键：\(p)") }
+        flags.insert(m)
+    }
+    let before = verify ? collectTexts() : []
+    prepareKeyboardTarget()
+    sendKeyboardCombo(code: code, flags: flags, app: app, global: true)
+    var verifyJSON: String? = nil
+    if verify { verifyJSON = verifyChange(before: before, waitMs: verifyWaitMs) }
+    if jsonOnly {
+        var line = "{\"key\":\"\(esc(comboRaw))\",\"app\":\"\(esc(appName))\""
+        if let w = focusedWindow { line += ",\"window\":\(w.id)" }
+        if let v = verifyJSON { line += ",\"verify\":\(v)" }
+        print(line + "}")
+    } else if !verify { print("key \(comboRaw) -> \(appName)") }
 default:
     fail("未知命令")
 }
