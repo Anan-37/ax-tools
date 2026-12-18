@@ -95,14 +95,16 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax click-at <App> <x> <y> [--window <号>] [--verify...] [--no-follow]
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
   ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
-  # click/click-at 默认自动找新窗：点后1.2秒内（每80ms）看同App+跨App新窗，打印并记 latest；--no-follow 可关；--follow/--follow-any 仍可用
+  # click/click-at 默认自动找新窗：点后1.2秒内（每80ms）看同App+跨App新窗；只有1个可信候选(同App/前台/主窗)才记 latest，多个候选只列不记；--no-follow 可关
   ./ax <App> [--refs|--menus|--limit N]              读文本 / 可点元素
   ./ax find <App> <名字> [--role AXLink]             找元素
   ./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
   ./ax click-at <App> <x> <y> [--verify [--wait ms]] [--double] [--right] [--json]
-  ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify]
+  ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] [--window <号>]   # 加了 --window 时四个数是窗口截图像素
+  ./ax scroll <dy> [--at <x> <y>] [--window <号>]     # 加 --window 时 --at 是窗口截图像素；不给 --at 滚窗口中心
   ./ax scale                                      # 主屏逻辑尺寸/缩放比/像素尺寸
   ./ax pos | move <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <dy> [--at <x> <y>] | shot [<path>]
+  ./ax drag ... --window <号> / ./ax scroll <dy> --window <号> [--at <x> <y>]   # 窗口像素坐标版
   ./ax grid [<path>]                               # 截图并叠加坐标网格（逻辑 100pt/格，标刻度）
 """)
     exit(0)
@@ -162,15 +164,33 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         var nums: [Double] = []
         var nrestore = true
         var nverify = false
-        for a in args {
+        var dwin: CGWindowID? = nil
+        var di = 0
+        while di < args.count {
+            let a = args[di]
             if a == "--no-restore" { nrestore = false }
             else if a == "--verify" { nverify = true }
+            else if a == "--window" {
+                guard di + 1 < args.count, let n = UInt32(args[di + 1]) else { fail("drag --window 需要窗口号") }
+                dwin = n; di += 1
+            }
             else if let d = Double(a) { nums.append(d) }
             else { fail("drag 参数不是数字：\(a)") }
+            di += 1
         }
-        guard nums.count >= 4 else { fail("用法: ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify]") }
-        let a0 = CGPoint(x: nums[0], y: nums[1])
-        let b0 = CGPoint(x: nums[2], y: nums[3])
+        guard nums.count >= 4 else { fail("用法: ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] [--window <号>]") }
+        var a0 = CGPoint(x: nums[0], y: nums[1])
+        var b0 = CGPoint(x: nums[2], y: nums[3])
+        if let wid = dwin {
+            guard let wi = windowRecords().first(where: { $0.id == wid }) else { fail("找不到窗口号 \(wid)") }
+            guard let (iw, ih) = windowPixelSize(wid), iw > 0, ih > 0 else { fail("拿不到窗口 \(wid) 的截图尺寸（需要屏幕录制）") }
+            func toScreen(_ x: Double, _ y: Double) -> CGPoint {
+                guard x >= 0, y >= 0, x < Double(iw), y < Double(ih) else { fail("窗口坐标超出：window \(wid) 截图是 \(iw)x\(ih) px（0-based）") }
+                return CGPoint(x: wi.x + x * wi.w / Double(iw), y: wi.y + y * wi.h / Double(ih))
+            }
+            a0 = toScreen(nums[0], nums[1]); b0 = toScreen(nums[2], nums[3])
+            print("window \(wid) pixel (\(nums[0]),\(nums[1]))->(\(nums[2]),\(nums[3])) -> screen (\(a0.x),\(a0.y))->(\(b0.x),\(b0.y))")
+        }
         var beforeData: Data? = nil
         if nverify {
             guard takeScreenshot("/tmp/ax-verify-before.png") else { fail("截图失败（drag --verify 需要屏幕录制权限）") }
@@ -185,12 +205,28 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
             print("{\"changed\":\(changed ? "true" : "false")}")
         }
     case "scroll":
-        guard args.count >= 1 else { fail("用法: ./ax scroll <dy> [--at <x> <y>]") }
+        guard args.count >= 1 else { fail("用法: ./ax scroll <dy> [--at <x> <y>] [--window <号>]") }
         guard let dy = Int32(args[0]) else { fail("滚轮步长不是数字：\(args[0])（负数向下）") }
         var at: CGPoint? = nil
         if let idx = args.firstIndex(of: "--at") {
             guard idx + 2 < args.count else { fail("--at 需要 x y 两个坐标") }
             at = CGPoint(x: num(args[idx + 1]), y: num(args[idx + 2]))
+        }
+        var swin: CGWindowID? = nil
+        if let widx = args.firstIndex(of: "--window") {
+            guard widx + 1 < args.count, let n = UInt32(args[widx + 1]) else { fail("scroll --window 需要窗口号") }
+            swin = n
+        }
+        if let wid = swin {
+            guard let wi = windowRecords().first(where: { $0.id == wid }) else { fail("找不到窗口号 \(wid)") }
+            guard let (iw, ih) = windowPixelSize(wid), iw > 0, ih > 0 else { fail("拿不到窗口 \(wid) 的截图尺寸（需要屏幕录制）") }
+            if let p = at {
+                guard p.x >= 0, p.y >= 0, p.x < CGFloat(iw), p.y < CGFloat(ih) else { fail("窗口坐标超出：window \(wid) 截图是 \(iw)x\(ih) px（0-based）") }
+                at = CGPoint(x: wi.x + Double(p.x) * wi.w / Double(iw), y: wi.y + Double(p.y) * wi.h / Double(ih))
+            } else {
+                at = CGPoint(x: wi.x + wi.w / 2, y: wi.y + wi.h / 2)
+            }
+            if let p = at { print("window \(wid) target screen (\(p.x),\(p.y))") }
         }
         if let p = at { moveCursor(p); usleep(60_000) }
         guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0) else {
@@ -479,28 +515,65 @@ func followSpaceIDs(app: NSRunningApplication, axApp: AXUIElement, any: Bool) ->
     return Set(ws.map { $0.id })
 }
 
-func followFindNew(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool) -> WinInfo? {
+func followFindNew(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool) -> [WinInfo] {
     let deadline = Date().addingTimeInterval(1.2)
     while Date() < deadline {
         usleep(80000)
         let cur = any ? followAnyCandidates() : appWindowInfos(app: app, axApp: axApp)
         let news = cur.filter { !before.contains($0.id) }
-        if !news.isEmpty { return news.max(by: { $0.id < $1.id }) }
+        if !news.isEmpty { return news }
     }
-    return nil
+    return []
 }
 
-func doFollow(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool) -> String {
-    guard let w = followFindNew(app: app, axApp: axApp, before: before, any: any) else {
+func isMainOrFocusedWindow(_ w: WinInfo) -> Bool {
+    let a = AXUIElementCreateApplication(w.ownerPid)
+    for key in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
+        var v: CFTypeRef?
+        if AXUIElementCopyAttributeValue(a, key as CFString, &v) == .success, let val = v {
+            let el = val as! AXUIElement
+            var id: CGWindowID = 0
+            if axGetWindowID(el, &id) == .success && id == w.id { return true }
+        }
+    }
+    return false
+}
+
+func doFollow(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool, frontBefore: pid_t) -> String {
+    let news = followFindNew(app: app, axApp: axApp, before: before, any: any)
+    if news.isEmpty {
         if !jsonOnly { print("follow: 没有看到新窗口") }
         return "{\"found\":false}"
     }
-    try? String(w.id).write(toFile: latestWindowFilePath(w.ownerPid), atomically: true, encoding: .utf8)
-    let ownerName = NSRunningApplication(processIdentifier: w.ownerPid)?.localizedName ?? ""
-    let j = "{\"found\":true,\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"owner\":\"\(esc(ownerName))\",\"ownerPid\":\(w.ownerPid)}"
+    let frontAfter = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+    let strong = news.filter { w in
+        if w.ownerPid == app.processIdentifier { return true }
+        if w.ownerPid == frontBefore || w.ownerPid == frontAfter { return true }
+        return isMainOrFocusedWindow(w)
+    }
+    if strong.count == 1 {
+        let w = strong[0]
+        try? String(w.id).write(toFile: latestWindowFilePath(w.ownerPid), atomically: true, encoding: .utf8)
+        let ownerName = NSRunningApplication(processIdentifier: w.ownerPid)?.localizedName ?? ""
+        let j = "{\"found\":true,\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"owner\":\"\(esc(ownerName))\",\"ownerPid\":\(w.ownerPid),\"confidence\":\"strong\"}"
+        if !jsonOnly {
+            print("→ 新窗口 #\(w.id) 《\(w.title)》 \(ownerName)（可信：前台/主窗口/同App）")
+            print(ownerName.isEmpty ? "以后可用 ax <该App> --window latest 使用它" : "以后可用 ax \(ownerName) --window latest 使用它")
+        }
+        return j
+    }
+    // 不能确定是哪次点击开的：给候选，不写 latest
+    let vals = news.map { w -> String in
+        let on = NSRunningApplication(processIdentifier: w.ownerPid)?.localizedName ?? ""
+        return "{\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"owner\":\"\(esc(on))\",\"ownerPid\":\(w.ownerPid)}"
+    }.joined(separator: ",")
+    let j = "{\"found\":false,\"ambiguous\":true,\"candidates\":[\(vals)]}"
     if !jsonOnly {
-        print("→ 新窗口 #\(w.id) 《\(w.title)》 \(ownerName)")
-        print(ownerName.isEmpty ? "以后可用 ax <该App> --window latest 使用它" : "以后可用 ax \(ownerName) --window latest 使用它")
+        print("有 \(news.count) 个疑似新窗口，不能确认哪个是这次点击开的（未记 latest）：")
+        for w in news {
+            let on = NSRunningApplication(processIdentifier: w.ownerPid)?.localizedName ?? ""
+            print("  #\(w.id) 《\(w.title)》 \(on)")
+        }
     }
     return j
 }
@@ -677,13 +750,14 @@ case "click":
     }
     guard let it = hit else { fail("没找到要点的元素：\(t)") }
     let before = verify ? collectTexts() : []
+    let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
     let beforeWins = (followNewWindow || followAnyWindow) ? followSpaceIDs(app: app, axApp: axApp, any: followAnyWindow) : Set<CGWindowID>()
     physicalClick(x: it.x + it.w / 2, y: it.y + it.h / 2, restore: restorePointer, quiet: jsonOnly)
     if !jsonOnly { print(itemJSON(it)) }
     var verifyJSON: String? = nil
     if verify { verifyJSON = verifyChange(before: before, waitMs: verifyWaitMs) }
     var followJSON: String? = nil
-    if followNewWindow || followAnyWindow { followJSON = doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow) }
+    if followNewWindow || followAnyWindow { followJSON = doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow, frontBefore: frontBefore) }
     if jsonOnly {
         var line = itemJSON(it); line.removeLast()
         if let v = verifyJSON { line += ",\"verify\":\(v)" }
@@ -702,6 +776,7 @@ case "click-at":
         if !jsonOnly { print("window \(wi.id) pixel (\(x),\(y)) -> screen (\(screenX),\(screenY))") }
     }
     let before = verify ? collectTexts() : []
+    let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
     let beforeWins = (followNewWindow || followAnyWindow) ? followSpaceIDs(app: app, axApp: axApp, any: followAnyWindow) : Set<CGWindowID>()
     physicalClick(x: screenX, y: screenY, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick, quiet: jsonOnly)
     var clickedLine: String? = nil
@@ -715,7 +790,7 @@ case "click-at":
     var verifyJSON: String? = nil
     if verify { verifyJSON = verifyChange(before: before, waitMs: verifyWaitMs) }
     var followJSON: String? = nil
-    if followNewWindow || followAnyWindow { followJSON = doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow) }
+    if followNewWindow || followAnyWindow { followJSON = doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow, frontBefore: frontBefore) }
     if jsonOnly {
         var line = clickedLine!; line.removeLast()
         if let v = verifyJSON { line += ",\"verify\":\(v)" }

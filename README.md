@@ -16,8 +16,8 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax click-at <App> <x> <y> [--verify [--wait ms]] [--double] [--right] [--json]
 ./ax pos                          # 打印光标坐标
 ./ax move <x> <y>                 # 移动光标
-./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify]   # 从 A 拖到 B，默认拖完光标回原处
-./ax scroll <dy> [--at <x> <y>]   # 滚轮，负数向下；不加 --at 就滚在光标位置
+./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] [--window <号>]   # 从 A 拖到 B；加 --window 时坐标是窗口截图 px
+./ax scroll <dy> [--at <x> <y>] [--window <号>]   # 滚轮，负数向下；--window 时 --at 是窗口截图 px，不给 --at 滚窗口中心
 ./ax windows <App> [--json]        # 列该 App 的窗口（窗口号/在屏/位置大小/标题）
 ./ax shot [<path>] [--window <号>]  # 截全屏；--window 只截指定窗口（无阴影）
 ./ax <App> --window <号> [--refs]  # 只读这个窗口的界面树（find/click/--verify 同样可加 --window）
@@ -28,8 +28,8 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ```
 
 - `App` 用显示名，如 `抖音`、`ChatGPT`
-- `--window <号>`：先用 `./ax windows <App>` 拿窗口号。读树、find、click、click-at、verify 都被限制在这一个窗口；窗口号不是这个 App 的会直接报错。
-- click / click-at 默认自动找新窗：点前记窗口号，点后每 80ms 看一次、看 1.2 秒；同 App 和跨 App 新窗都看，会打印 `→ 新窗口 #号 《标题》 所属App` 并把 latest 写给新窗所属 App 的 `--window latest`。`--no-follow` 关闭；`--follow` / `--follow-any` 仍接受（显式）。跨 App 看见的新窗若 1.2 秒后才出会漏。
+- `--window <号>`：先用 `./ax windows <App>` 拿窗口号。读树、find、click、click-at、verify 都被限制在这一个窗口；窗口号不是这个 App 的会直接报错。`drag` / `scroll` 也支持 --window（此时坐标是窗口截图像素；scroll 不给 --at 就用窗口中心）。
+- click / click-at 默认自动找新窗：点前记窗口号，点后每 80ms 看一次、看 1.2 秒；同 App 和跨 App 新窗都看，会打印 `→ 新窗口 #号 《标题》 所属App`。**只有 1 个可信候选**（同 App、点前/点后的前台 App、或该 App 的主/焦点窗口）才把 latest 写给新窗所属 App 的 `--window latest`；多个候选或都不可信时只打印候选，不写 latest。`--no-follow` 关闭；跨 App 新窗若 1.2 秒后才出会漏。
 - `shot --window <号>` 的输出会打印 `frame=… pt image=… px scale=…`；`click-at --window` 吃的是这张窗口截图的像素坐标，工具自己换算，不用再除 2（Retina）。`shot` 窗口截图用 `screencapture -o -l`（无阴影）。
 - `ax windows` 只列普通（layer 0）、至少 40×40 的窗口，`在屏` 列是 on/off；--json 输出 `{"windows":[...]}`。
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
