@@ -29,6 +29,7 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 
 - `App` 用显示名，如 `抖音`、`ChatGPT`
 - `--window <号>`：先用 `./ax windows <App>` 拿窗口号。读树、find、click、click-at、verify 都被限制在这一个窗口；窗口号不是这个 App 的会直接报错。
+- `click … --follow` / `click-at … --follow`：点前记下该 App 的窗口号，点后约 1.2 秒内轮询窗口列表，发现新窗口就打印 `→ 新窗口 #号 《标题》 所属App`，并把该号写给**新窗口所属 App**（新 App 的 `--window latest` 能直接读到）；跨 App 开新窗用 `--follow-any`（会忽略 WindowManager 等系统浮层）。`--window latest` 读上次 follow 记下的窗口号。
 - `shot --window <号>` 的输出会打印 `frame=… pt image=… px scale=…`；`click-at --window` 吃的是这张窗口截图的像素坐标，工具自己换算，不用再除 2（Retina）。`shot` 窗口截图用 `screencapture -o -l`（无阴影）。
 - `ax windows` 只列普通（layer 0）、至少 40×40 的窗口，`在屏` 列是 on/off；--json 输出 `{"windows":[...]}`。
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处

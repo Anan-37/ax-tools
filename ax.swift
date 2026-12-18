@@ -88,9 +88,11 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax windows <App> [--json]                       # 列该 App 的窗口（窗口号/标题/位置大小/在屏）
   ./ax <App> [--window <号>] [--refs|--menus|--limit N]  # 只读指定窗口的界面树
   ./ax find <App> <名字> [--window <号>] [--role AXLink]
-  ./ax click <App> <ref|名字> [--window <号>] [--verify...]
-  ./ax click-at <App> <x> <y> [--window <号>] [--verify...]
+  ./ax click <App> <ref|名字> [--window <号>] [--verify...] [--follow|--follow-any]
+  ./ax click-at <App> <x> <y> [--window <号>] [--verify...] [--follow|--follow-any]
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
+  ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
+  # --follow: 点后1.2秒内找该App新开的窗口，秒记 latest；跨App用 --follow-any（--window latest 对该App有效）
   ./ax <App> [--refs|--menus|--limit N]              读文本 / 可点元素
   ./ax find <App> <名字> [--role AXLink]             找元素
   ./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
@@ -313,6 +315,9 @@ var target: String? = nil
 var clickX: Double? = nil
 var clickY: Double? = nil
 var windowIdOption: UInt32? = nil
+var latestWindowFlag = false
+var followNewWindow = false
+var followAnyWindow = false
 
 var k = 0
 while k < rest.count {
@@ -331,8 +336,14 @@ while k < rest.count {
     case "--role":
         if k + 1 < rest.count { roleFilter = rest[k + 1]; k += 1 }
     case "--window":
-        if k + 1 < rest.count, let n = UInt32(rest[k + 1]) { windowIdOption = n; k += 1 }
-        else { fail("--window 需要窗口号（先用 ax windows <App> 看）") }
+        if k + 1 < rest.count {
+            let raw = rest[k + 1]; k += 1
+            if raw == "latest" { latestWindowFlag = true }
+            else if let n = UInt32(raw) { windowIdOption = n }
+            else { fail("--window 需要窗口号，或 latest（先用 ax windows <App> 看）") }
+        } else { fail("--window 需要窗口号（先用 ax windows <App> 看）") }
+    case "--follow": followNewWindow = true
+    case "--follow-any": followAnyWindow = true
     default:
         if mode == "find" || mode == "click" {
             if target == nil { target = rest[k] }
@@ -343,6 +354,7 @@ while k < rest.count {
     k += 1
 }
 
+if (followNewWindow || followAnyWindow) && mode != "click" && mode != "click-at" { fail("--follow / --follow-any 只能配 click 或 click-at 用") }
 guard AXIsProcessTrusted() else {
     fail("没有辅助功能权限：系统设置 > 隐私与安全性 > 辅助功能，把运行它的程序（bash/终端/DSH）加进去")
 }
@@ -383,6 +395,13 @@ if mode == "windows" {
     exit(0)
 }
 let axApp = AXUIElementCreateApplication(app.processIdentifier)
+if latestWindowFlag {
+    let fp = latestWindowFilePath(app.processIdentifier)
+    guard let txt = try? String(contentsOfFile: fp, encoding: .utf8), let n = UInt32(txt.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        fail("还没有 --follow 记下的新窗口；先运行一次 click --follow")
+    }
+    windowIdOption = n
+}
 
 func attr(_ el: AXUIElement, _ name: String) -> String? {
     var v: CFTypeRef?
@@ -433,6 +452,49 @@ func appWindowInfos(app: NSRunningApplication, axApp: AXUIElement) -> [WinInfo] 
     }
     return wins
 }
+func latestWindowFilePath(_ pid: Int32) -> String {
+    return NSTemporaryDirectory() + "ax-latest-window-\(pid).txt"
+}
+
+func followAnyCandidates() -> [WinInfo] {
+    return windowRecords().filter { w in
+        if w.layer != 0 || w.w < 40 || w.h < 40 || w.alpha <= 0 { return false }
+        let nm = NSRunningApplication(processIdentifier: w.ownerPid)?.localizedName ?? ""
+        if nm == "WindowManager" || nm == "Window Server" { return false }
+        if w.title.hasPrefix("Gesture Blocking Overlay") || w.title == "App Icon Window" { return false }
+        return true
+    }
+}
+func followSpaceIDs(app: NSRunningApplication, axApp: AXUIElement, any: Bool) -> Set<CGWindowID> {
+    let ws = any ? followAnyCandidates() : appWindowInfos(app: app, axApp: axApp)
+    return Set(ws.map { $0.id })
+}
+
+func followFindNew(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool) -> WinInfo? {
+    let deadline = Date().addingTimeInterval(1.2)
+    while Date() < deadline {
+        usleep(80000)
+        let cur = any ? followAnyCandidates() : appWindowInfos(app: app, axApp: axApp)
+        let news = cur.filter { !before.contains($0.id) }
+        if !news.isEmpty { return news.max(by: { $0.id < $1.id }) }
+    }
+    return nil
+}
+
+func doFollow(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindowID>, any: Bool) {
+    guard let w = followFindNew(app: app, axApp: axApp, before: before, any: any) else {
+        if jsonOnly { print("{\"follow\":{\"found\":false}}") } else { print("follow: 没有看到新窗口") }
+        return
+    }
+    try? String(w.id).write(toFile: latestWindowFilePath(w.ownerPid), atomically: true, encoding: .utf8)
+    let ownerName = NSRunningApplication(processIdentifier: w.ownerPid)?.localizedName ?? ""
+    if jsonOnly { print("{\"follow\":{\"found\":true,\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"owner\":\"\(esc(ownerName))\",\"ownerPid\":\(w.ownerPid)}}") }
+    else {
+        print("→ 新窗口 #\(w.id) 《\(w.title)》 \(ownerName)")
+        print(ownerName.isEmpty ? "以后可用 ax <该App> --window latest 使用它" : "以后可用 ax \(ownerName) --window latest 使用它")
+    }
+}
+
 
 let interactiveRoles: Set<String> = [
     "AXLink", "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox",
@@ -595,9 +657,11 @@ case "click":
     }
     guard let it = hit else { fail("没找到要点的元素：\(t)") }
     let before = verify ? collectTexts() : []
+    let beforeWins = (followNewWindow || followAnyWindow) ? followSpaceIDs(app: app, axApp: axApp, any: followAnyWindow) : Set<CGWindowID>()
     physicalClick(x: it.x + it.w / 2, y: it.y + it.h / 2, restore: restorePointer, quiet: jsonOnly)
     print(itemJSON(it))
     if verify { verifyChange(before: before, waitMs: verifyWaitMs) }
+    if followNewWindow || followAnyWindow { doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow) }
 case "click-at":
     guard let x = clickX, let y = clickY else { fail("用法: ./ax click-at <App> <x> <y>") }
     var screenX = x
@@ -610,6 +674,7 @@ case "click-at":
         print("window \(wi.id) pixel (\(x),\(y)) -> screen (\(screenX),\(screenY))")
     }
     let before = verify ? collectTexts() : []
+    let beforeWins = (followNewWindow || followAnyWindow) ? followSpaceIDs(app: app, axApp: axApp, any: followAnyWindow) : Set<CGWindowID>()
     physicalClick(x: screenX, y: screenY, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick, quiet: jsonOnly)
     if jsonOnly {
         if focusedWindow != nil {
@@ -619,6 +684,7 @@ case "click-at":
         }
     }
     if verify { verifyChange(before: before, waitMs: verifyWaitMs) }
+    if followNewWindow || followAnyWindow { doFollow(app: app, axApp: axApp, before: beforeWins, any: followAnyWindow) }
 default:
     fail("未知命令")
 }
