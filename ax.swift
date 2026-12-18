@@ -11,10 +11,69 @@
 
 import Cocoa
 import ApplicationServices
+import ImageIO
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(("ax: " + msg + "\n").data(using: .utf8)!)
     exit(1)
+}
+
+struct WinInfo {
+    let id: CGWindowID
+    let ownerPid: Int32
+    let title: String
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
+    let layer: Int
+    let alpha: Double
+    let onscreen: Bool
+}
+
+func windowRecords() -> [WinInfo] {
+    guard let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    var out: [WinInfo] = []
+    for d in list {
+        guard let num = d[kCGWindowNumber as String] as? NSNumber,
+              let pid = d[kCGWindowOwnerPID as String] as? NSNumber else { continue }
+        var rx = 0.0, ry = 0.0, rw = 0.0, rh = 0.0
+        if let bd = d[kCGWindowBounds as String] as? [String: NSNumber] {
+            rx = bd["X"]?.doubleValue ?? 0; ry = bd["Y"]?.doubleValue ?? 0
+            rw = bd["Width"]?.doubleValue ?? 0; rh = bd["Height"]?.doubleValue ?? 0
+        }
+        let layer = (d[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+        let alpha = (d[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+        let on = (d[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false
+        let title = d[kCGWindowName as String] as? String ?? ""
+        out.append(WinInfo(id: CGWindowID(num.uint32Value), ownerPid: pid.int32Value, title: title,
+                           x: rx, y: ry, w: rw, h: rh,
+                           layer: layer, alpha: alpha, onscreen: on))
+    }
+    return out
+}
+
+func windowInfos(pid: Int32) -> [WinInfo] {
+    return windowRecords().filter { $0.ownerPid == pid && $0.layer == 0 && $0.w >= 40 && $0.h >= 40 && $0.alpha > 0 }
+}
+
+func imagePixelSize(_ path: String) -> (Int, Int)? {
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+          let pw = props[kCGImagePropertyPixelWidth as String] as? NSNumber,
+          let ph = props[kCGImagePropertyPixelHeight as String] as? NSNumber else { return nil }
+    return (pw.intValue, ph.intValue)
+}
+
+func windowPixelSize(_ id: CGWindowID) -> (Int, Int)? {
+    let tmp = "/tmp/ax-window-measure-\(id).png"
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    p.arguments = ["-x", "-o", "-l", String(id), tmp]
+    do { try p.run() } catch { return nil }
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else { return nil }
+    return imagePixelSize(tmp)
 }
 
 var argv = Array(CommandLine.arguments.dropFirst())
@@ -26,6 +85,12 @@ guard !argv.isEmpty else {
 if let first = argv.first, first == "-h" || first == "--help" {
     print("""
 用法:
+  ./ax windows <App> [--json]                       # 列该 App 的窗口（窗口号/标题/位置大小/在屏）
+  ./ax <App> [--window <号>] [--refs|--menus|--limit N]  # 只读指定窗口的界面树
+  ./ax find <App> <名字> [--window <号>] [--role AXLink]
+  ./ax click <App> <ref|名字> [--window <号>] [--verify...]
+  ./ax click-at <App> <x> <y> [--window <号>] [--verify...]
+  ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
   ./ax <App> [--refs|--menus|--limit N]              读文本 / 可点元素
   ./ax find <App> <名字> [--role AXLink]             找元素
   ./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
@@ -139,14 +204,41 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         guard let out = drawGrid(raw: raw, out: path, scale: scale) else { fail("画网格失败") }
         print(out)
     case "shot":
-        let path = args.count >= 1 ? args[0] : "/tmp/ax-shot.png"
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        p.arguments = ["-x", path]
-        do { try p.run() } catch { fail("截图失败：\(error.localizedDescription)") }
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else { fail("截图失败（退出码 \(p.terminationStatus)，需要「屏幕录制」权限？）") }
-        print(path)
+        var path = "/tmp/ax-shot.png"
+        var shotWindow: CGWindowID? = nil
+        var gotPath = false
+        var j = 0
+        while j < args.count {
+            if args[j] == "--window" {
+                guard j + 1 < args.count, let n = UInt32(args[j + 1]) else { fail("shot --window 需要窗口号") }
+                shotWindow = n; j += 2; continue
+            }
+            if !gotPath { path = args[j]; gotPath = true } else { fail("shot 多余参数：\(args[j])") }
+            j += 1
+        }
+        if let wid = shotWindow {
+            guard let wi = windowRecords().first(where: { $0.id == wid }) else { fail("找不到窗口号 \(wid)") }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", String(wid), path]
+            do { try p.run() } catch { fail("截图失败：\(error.localizedDescription)") }
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else { fail("截图失败（退出码 \(p.terminationStatus)，需要「屏幕录制」权限？）") }
+            print(path)
+            if let (iw, ih) = imagePixelSize(path) {
+                let sx = wi.w > 0 ? Double(iw) / wi.w : 0
+                let sy = wi.h > 0 ? Double(ih) / wi.h : 0
+                print("window \(wid) frame=\(Int(wi.x)),\(Int(wi.y)) \(Int(wi.w))x\(Int(wi.h)) pt image=\(iw)x\(ih) px scale=\(String(format: "%.2f", sx))x\(String(format: "%.2f", sy))")
+            }
+        } else {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", path]
+            do { try p.run() } catch { fail("截图失败：\(error.localizedDescription)") }
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else { fail("截图失败（退出码 \(p.terminationStatus)，需要「屏幕录制」权限？）") }
+            print(path)
+        }
     default:
         fail("未知命令：\(cmd)")
     }
@@ -194,7 +286,7 @@ func drawGrid(raw: String, out: String, scale: CGFloat) -> String? {
     return out
 }
 
-let subcommands = ["find", "click", "click-at"]
+let subcommands = ["find", "click", "click-at", "windows"]
 var mode = "read"
 var appName = argv[0]
 var rest: [String] = []
@@ -220,6 +312,7 @@ var verifyWaitMs = 800
 var target: String? = nil
 var clickX: Double? = nil
 var clickY: Double? = nil
+var windowIdOption: UInt32? = nil
 
 var k = 0
 while k < rest.count {
@@ -237,6 +330,9 @@ while k < rest.count {
         if k + 1 < rest.count, let n = Int(rest[k + 1]) { limit = n; k += 1 }
     case "--role":
         if k + 1 < rest.count { roleFilter = rest[k + 1]; k += 1 }
+    case "--window":
+        if k + 1 < rest.count, let n = UInt32(rest[k + 1]) { windowIdOption = n; k += 1 }
+        else { fail("--window 需要窗口号（先用 ax windows <App> 看）") }
     default:
         if mode == "find" || mode == "click" {
             if target == nil { target = rest[k] }
@@ -274,6 +370,18 @@ else {
     fail("没找到正在运行的 App：\(appName)（用 App 的显示名，比如「抖音」「ChatGPT」）")
 }
 
+if mode == "windows" {
+    let wins = windowInfos(pid: app.processIdentifier)
+    if jsonOnly {
+        let js = wins.map { w -> String in
+            "{\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"x\":\(w.x),\"y\":\(w.y),\"w\":\(w.w),\"h\":\(w.h),\"onscreen\":\(w.onscreen ? "true" : "false"),\"layer\":\(w.layer)}"
+        }
+        print("{\"windows\":[\(js.joined(separator: ","))]}")
+    } else {
+        for w in wins { print("\(w.id)  \(w.onscreen ? "on" : "off")  \(Int(w.x)),\(Int(w.y))  \(Int(w.w))x\(Int(w.h))  \(w.title.replacingOccurrences(of: "\n", with: " "))") }
+    }
+    exit(0)
+}
 let axApp = AXUIElementCreateApplication(app.processIdentifier)
 
 func attr(_ el: AXUIElement, _ name: String) -> String? {
@@ -309,6 +417,32 @@ let interactiveRoles: Set<String> = [
     "AXTextField", "AXTextArea", "AXMenuItem", "AXTab", "AXCell", "AXRow", "AXSlider", "AXToggle"
 ]
 
+// --window：先用同 PID 的 CGWindow 记录校验，再找 frame 最接近的 AXWindow 作为读树根
+var walkRoot: AXUIElement = axApp
+var focusedWindow: WinInfo? = nil
+if let wid = windowIdOption {
+    guard let wi = windowInfos(pid: app.processIdentifier).first(where: { $0.id == wid }) else {
+        fail("窗口号 \(wid) 不是 \(appName) 的正常窗口（先用 ax windows \(appName) 看）")
+    }
+    focusedWindow = wi
+    var av: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &av) == .success,
+          let axWins = av as? [AXUIElement], !axWins.isEmpty else {
+        fail("读不到这个 App 的 AX 窗口列表（可能没有权限或窗口已关）")
+    }
+    var best: AXUIElement? = nil
+    var bestScore = Double.greatestFiniteMagnitude
+    for w in axWins {
+        if let f = frame(w) {
+            let score = abs(f.x - wi.x) + abs(f.y - wi.y) + abs(f.w - wi.w) + abs(f.h - wi.h)
+            if score < bestScore { bestScore = score; best = w }
+        }
+    }
+    guard let bw = best, bestScore <= 30.0 else {
+        fail("窗口号 \(wid) 找不到对应的 AX 窗口（可能被最小化）；可以不加 --window 读整 App")
+    }
+    walkRoot = bw
+}
 struct Item {
     let ref: Int
     let el: AXUIElement
@@ -353,7 +487,7 @@ func itemJSON(_ it: Item) -> String {
     "{\"ref\":\(it.ref),\"role\":\"\(esc(it.role))\",\"name\":\"\(esc(it.name))\",\"x\":\(it.x),\"y\":\(it.y),\"w\":\(it.w),\"h\":\(it.h)}"
 }
 
-walk(axApp, 0)
+walk(walkRoot, 0)
 
 func collectTexts() -> [String] {
     var out: [String] = []
@@ -370,7 +504,7 @@ func collectTexts() -> [String] {
         }
         for c in kids(el) { rec(c, d + 1) }
     }
-    rec(axApp, 0)
+    rec(walkRoot, 0)
     return out
 }
 
@@ -444,10 +578,23 @@ case "click":
     if verify { verifyChange(before: before, waitMs: verifyWaitMs) }
 case "click-at":
     guard let x = clickX, let y = clickY else { fail("用法: ./ax click-at <App> <x> <y>") }
+    var screenX = x
+    var screenY = y
+    if let wi = focusedWindow {
+        guard let (iw, ih) = windowPixelSize(wi.id), iw > 0, ih > 0 else { fail("拿不到窗口 \(wi.id) 的截图尺寸（需要屏幕录制）") }
+        if x < 0 || y < 0 || x >= Double(iw) || y >= Double(ih) { fail("窗口坐标超出：window \(wi.id) 截图是 \(iw)x\(ih) px（0-based）") }
+        screenX = wi.x + x * wi.w / Double(iw)
+        screenY = wi.y + y * wi.h / Double(ih)
+        print("window \(wi.id) pixel (\(x),\(y)) -> screen (\(screenX),\(screenY))")
+    }
     let before = verify ? collectTexts() : []
-    physicalClick(x: x, y: y, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick, quiet: jsonOnly)
+    physicalClick(x: screenX, y: screenY, restore: restorePointer, button: rightClick ? .right : .left, double: doubleClick, quiet: jsonOnly)
     if jsonOnly {
-        print("{\"clicked\":true,\"x\":\(x),\"y\":\(y),\"double\":\(doubleClick ? "true" : "false"),\"right\":\(rightClick ? "true" : "false")}")
+        if focusedWindow != nil {
+            print("{\"clicked\":true,\"x\":\(x),\"y\":\(y),\"screenX\":\(screenX),\"screenY\":\(screenY),\"double\":\(doubleClick ? "true" : "false"),\"right\":\(rightClick ? "true" : "false")}")
+        } else {
+            print("{\"clicked\":true,\"x\":\(x),\"y\":\(y),\"double\":\(doubleClick ? "true" : "false"),\"right\":\(rightClick ? "true" : "false")}")
+        }
     }
     if verify { verifyChange(before: before, waitMs: verifyWaitMs) }
 default:

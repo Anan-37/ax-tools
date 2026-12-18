@@ -18,13 +18,19 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 ./ax move <x> <y>                 # 移动光标
 ./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify]   # 从 A 拖到 B，默认拖完光标回原处
 ./ax scroll <dy> [--at <x> <y>]   # 滚轮，负数向下；不加 --at 就滚在光标位置
-./ax shot [<path>]                # 截全屏（默认 /tmp/ax-shot.png）
+./ax windows <App> [--json]        # 列该 App 的窗口（窗口号/在屏/位置大小/标题）
+./ax shot [<path>] [--window <号>]  # 截全屏；--window 只截指定窗口（无阴影）
+./ax <App> --window <号> [--refs]  # 只读这个窗口的界面树（find/click/--verify 同样可加 --window）
+./ax click-at <App> <x> <y> --window <号>  # x,y 是窗口截图的像素坐标（0,0 在左上）
 ./ax grid [<path>]                # 截全屏并叠加坐标网格（100pt 一格，带刻度），看图直接报坐标
 ./ax scale                        # 主屏逻辑尺寸 / 缩放比 / 像素尺寸（截图坐标换算用）
 ./ax -h                           # 用法一览
 ```
 
 - `App` 用显示名，如 `抖音`、`ChatGPT`
+- `--window <号>`：先用 `./ax windows <App>` 拿窗口号。读树、find、click、click-at、verify 都被限制在这一个窗口；窗口号不是这个 App 的会直接报错。
+- `shot --window <号>` 的输出会打印 `frame=… pt image=… px scale=…`；`click-at --window` 吃的是这张窗口截图的像素坐标，工具自己换算，不用再除 2（Retina）。`shot` 窗口截图用 `screencapture -o -l`（无阴影）。
+- `ax windows` 只列普通（layer 0）、至少 40×40 的窗口，`在屏` 列是 on/off；--json 输出 `{"windows":[...]}`。
 - `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
 - `--verify` 点完自动重读界面，输出 `changed` / `added` / `removed`，确认页面真变了
 - `--no-restore` 不恢复光标（`click` / `drag` 都支持）
@@ -39,7 +45,7 @@ macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。�
 - 只输出一行 `AXApplication :: <名字>`、没有窗口内容时，多半是那个窗口被最小化了，AX 不暴露最小化窗口；先点开窗口再读。
 - `click-at`、`drag`、`scroll` 动的是**真实鼠标**：点错/拖错地方会真的生效，按坐标操作前先确认位置。
 - FlClash 这类 Flutter 应用不向辅助功能暴露控件（`--refs` 为空），只能按坐标点。
-- Retina 屏上 ax 用的是逻辑点（如 1470x956），截图是物理像素（如 2940x1912）：要按截图上量到的像素点，先 `./ax scale` 拿缩放比（一般是 2）再除。
+- Retina 屏上 ax 用的是逻辑点（如 1470x956），全屏截图是物理像素（如 2940x1912）：要按截图上量到的像素点，先 `./ax scale` 拿缩放比（一般是 2）再除。**窗口模式不用手算**：`./ax shot <path> --window <号>` 会打印 pixel scale，`click-at <App> <x> <y> --window <号>` 直接用窗口截图的像素坐标（0,0=图左上）。
 - 浏览器里读得到网页元素（`./ax Safari`），读不到「网页外面」的系统界面。
 - `grid` 截图的刻度是逻辑点（与 `click`/`click-at` 的坐标同一套），看图找格子直接报数就行，不用再除缩放比。
 
