@@ -12,6 +12,7 @@
 import Cocoa
 import ApplicationServices
 import ImageIO
+import Vision
 import Carbon.HIToolbox
 
 @_silgen_name("_AXUIElementGetWindow")
@@ -138,6 +139,7 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax click-at <App> <x> <y> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-follow]
   ./ax type <App> <文本> [--window <号>] [--verify] [--json]     # 打字（中文走剪贴板+⌘V，完事还原剪贴板）
   ./ax key <App> <组合> [--window <号>] [--verify] [--json]    # 例：ax key Safari cmd+l / ax key 计算器 return
+  ./ax hover <App> <ref|名字> [--window 号] [--json]          # 把鼠标移到元素中心悬停（不恢复，指针留那）
   ./ax actions <App> <ref|名字> [--window 号] [--json]        # 列该元素支持的全部 AX action
   ./ax action <App> <ref|名字> <AXAction> [--verify] [--json] # 执行一个 AX action（例 AXPress/AXShowMenu）
   ./ax setval <App> <ref|名字> <文本> [--verify] [--json]     # 直接写 AXValue（控件可写才行）
@@ -156,6 +158,7 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax pos | move <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <dy> [--at <x> <y>] | shot [<path>]
   ./ax drag ... --window <号> / ./ax scroll <dy> --window <号> [--at <x> <y>]   # 窗口像素坐标版
   ./ax grid [<path>]                               # 截图并叠加坐标网格（逻辑 100pt/格，标刻度）
+  ./ax ocr <图片> [--json] | ./ax ocr --window <号> [--json]  # Vision OCR 一步：--window 会先截图；文字+坐标框
   ./ax log [N]                                    # 最近 N 条行动日志（默认20；~/Library/Logs/ax/actions.jsonl）
   # --danger 强制触发危险确认；按钮名含 发送/支付/删除 等字也会触发。默认 exit2 输出 needs-confirmation，你同意后带 --confirmed 重跑；--dialog 才用 Mac 弹窗
 """)
@@ -163,7 +166,7 @@ if let first = argv.first, first == "-h" || first == "--help" {
 }
 
 // 纯鼠标命令：不需要 App，直接执行
-let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale", "grid", "log"]
+let appFreeCommands = ["pos", "move", "drag", "scroll", "shot", "scale", "grid", "log", "ocr"]
 if let first = argv.first, appFreeCommands.contains(first) {
     runAppFree(first, Array(argv.dropFirst(1)))
 }
@@ -204,6 +207,57 @@ func runAppFree(_ cmd: String, _ args: [String]) -> Never {
         }
         postEvent(.leftMouseUp, b)
         if restore { usleep(120_000); moveCursor(p0) }
+    }
+    if cmd == "ocr" {
+        var path: String? = nil
+        var wid: CGWindowID? = nil
+        var asJSON = false
+        var oi = 0
+        while oi < args.count {
+            if args[oi] == "--json" { asJSON = true; oi += 1; continue }
+            if args[oi] == "--window" {
+                guard oi + 1 < args.count, let n = UInt32(args[oi + 1]) else { fail("ocr --window 需要窗口号") }
+                wid = n; oi += 2; continue
+            }
+            if path == nil { path = args[oi] } else { fail("ocr 多余参数：\(args[oi])") }
+            oi += 1
+        }
+        if let w = wid {
+            path = "/tmp/ax-ocr-\(w).png"
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", String(w), path!]
+            do { try p.run() } catch { fail("截图失败：\(error.localizedDescription)") }
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else { fail("截图失败（需要屏幕录制权限？）") }
+        }
+        guard let imgPath = path else { fail("用法: ./ax ocr <图片> [--json] | ./ax ocr --window <号> [--json]") }
+        guard let (iw, ih) = imagePixelSize(imgPath) else { fail("读不了图片：\(imgPath)") }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        let handler = VNImageRequestHandler(url: URL(fileURLWithPath: imgPath), options: [:])
+        do { try handler.perform([request]) } catch { fail("OCR 失败：\(error.localizedDescription)") }
+        var rows: [[String: Any]] = []
+        for o in (request.results ?? []) {
+            guard let c = o.topCandidates(1).first else { continue }
+            let b = o.boundingBox
+            rows.append(["text": c.string, "confidence": Double(c.confidence),
+                         "x": Double(b.minX) * Double(iw), "y": (1.0 - Double(b.maxY)) * Double(ih),
+                         "w": Double(b.width) * Double(iw), "h": Double(b.height) * Double(ih)])
+        }
+        rows.sort { a, b in
+            let ay = (a["y"] as? Double) ?? 0, by = (b["y"] as? Double) ?? 0
+            if abs(ay - by) > 4 { return ay < by }
+            return ((a["x"] as? Double) ?? 0) < ((b["x"] as? Double) ?? 0)
+        }
+        if asJSON {
+            let obj: [String: Any] = ["ok": true, "path": imgPath, "width": iw, "height": ih, "lines": rows]
+            if let d = try? JSONSerialization.data(withJSONObject: obj), let s = String(data: d, encoding: .utf8) { print(s) }
+        } else {
+            for r in rows { if let t = r["text"] as? String { print(t) } }
+        }
+        exit(0)
     }
     switch cmd {
     case "log":
@@ -383,7 +437,7 @@ func drawGrid(raw: String, out: String, scale: CGFloat) -> String? {
     return out
 }
 
-let subcommands = ["find", "click", "click-at", "windows", "type", "key", "actions", "action", "setval", "select"]
+let subcommands = ["find", "click", "click-at", "windows", "type", "key", "actions", "action", "setval", "select", "hover"]
 var mode = "read"
 var appName = argv[0]
 var rest: [String] = []
@@ -462,7 +516,7 @@ while k < rest.count {
         if k + 1 < rest.count, let n = Int(rest[k + 1]), n >= 0, n <= 5000 { followWaitMs = n; k += 1 }
         else { fail("--follow-wait 需要 0–5000 的毫秒数") }
     default:
-        if mode == "find" || mode == "click" {
+        if mode == "find" || mode == "click" || mode == "hover" {
             if target == nil { target = rest[k] }
         } else if mode == "click-at" {
             if clickX == nil { clickX = Double(rest[k]) } else if clickY == nil { clickY = Double(rest[k]) }
@@ -848,6 +902,13 @@ func itemJSON(_ it: Item) -> String {
 
 walk(walkRoot, 0)
 
+let snapSig = stableHash(items.map { "\($0.role)|\($0.name)|\($0.x)|\($0.y)|\($0.w)|\($0.h)" }.joined(separator: "\n"))
+let snapPath = NSTemporaryDirectory() + "ax-snap-\(app.processIdentifier)-\(focusedWindow?.id ?? 0).txt"
+if let prev = try? String(contentsOfFile: snapPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty, prev != snapSig {
+    fputs("ax: 提示：界面自上次读后变过，旧 ref 可能已失效，请重新 --refs\n", stderr)
+}
+try? snapSig.write(toFile: snapPath, atomically: true, encoding: .utf8)
+
 func collectTexts() -> [String] {
     var out: [String] = []
     var seen = Set<String>()
@@ -906,6 +967,11 @@ func axActions(_ el: AXUIElement) -> [String] {
     guard e == .success, let arr = cf as? [String] else { return [] }
     return arr
 }
+func stableHash(_ s: String) -> String {
+    var h: UInt64 = 14695981039346656037
+    for b in s.utf8 { h ^= UInt64(b); h = h &* 1099511628211 }
+    return String(h, radix: 16)
+}
 func jsonStrArray(_ xs: [String]) -> String {
     var a: [String] = []
     for x in xs { a.append("\"" + esc(x) + "\"") }
@@ -955,7 +1021,7 @@ func dangerGate(_ action: String, _ appName: String, _ windowID: CGWindowID?, _ 
 switch mode {
 case "read":
     if refsOnly {
-        print("{\"app\":\"\(esc(appName))\",\"refs\":[\(items.map(itemJSON).joined(separator: ","))]}")
+        print("{\"app\":\"\(esc(appName))\",\"refs\":[\(items.map(itemJSON).joined(separator: ","))],\"snapshot\":\"\(snapSig)\"}")
     } else {
         print(textLines.joined(separator: "\n"))
     }
@@ -1072,6 +1138,20 @@ let parts = comboRaw.split(separator: "+").map { String($0) }
     } else if !verify { print("key \(comboRaw) -> \(appName)") }
     axLog("key", app: appName, window: focusedWindow?.id, target: comboRaw, ok: true, verifyOk: lastVerifyOK)
 
+case "hover":
+    guard let t = target, !t.isEmpty else { fail("用法: ./ax hover <App> <ref|名字> [--window 号] [--verify] [--json]") }
+    guard let it = resolveItem(t) else { fail("没找到这个元素：\(t)") }
+    let before = verify ? collectTexts() : []
+    let pt = CGPoint(x: it.x + it.w / 2, y: it.y + it.h / 2)
+    CGWarpMouseCursorPosition(pt)
+    usleep(40000)
+    if let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) { e.post(tap: .cghidEventTap) }
+    usleep(120000)
+    var vj: String? = nil
+    if verify { vj = verifyChange(before: before, waitMs: verifyWaitMs) }
+    if jsonOnly { var line = itemJSON(it); line.removeLast(); line += ",\"hovered\":true"; if let v = vj { line += ",\"verify\":\(v)" }; print(line + "}") }
+    else { print("hover → (\(pt.x),\(pt.y)) \(it.role) 「\(it.name)」（指针留在这里）") }
+    axLog("hover", app: appName, window: focusedWindow?.id, target: it.name, ok: true, verifyOk: lastVerifyOK)
 case "actions":
     guard let t = target, !t.isEmpty else { fail("用法: ./ax actions <App> <ref|名字> [--window 号] [--json]") }
     guard let it = resolveItem(t) else { fail("没找到这个元素：\(t)") }
