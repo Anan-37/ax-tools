@@ -371,7 +371,7 @@ else {
 }
 
 if mode == "windows" {
-    let wins = windowInfos(pid: app.processIdentifier)
+    let wins = appWindowInfos(app: app, axApp: AXUIElementCreateApplication(app.processIdentifier))
     if jsonOnly {
         let js = wins.map { w -> String in
             "{\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"x\":\(w.x),\"y\":\(w.y),\"w\":\(w.w),\"h\":\(w.h),\"onscreen\":\(w.onscreen ? "true" : "false"),\"layer\":\(w.layer)}"
@@ -412,6 +412,28 @@ func frame(_ el: AXUIElement) -> (x: Double, y: Double, w: Double, h: Double)? {
     return (Double(p.x), Double(p.y), Double(s.width), Double(s.height))
 }
 
+// 有些 App 的窗口由另一个 helper 进程拥有（如 系统设置/隐私与安全）；用 AXWindow 的 frame 去全量 CGWindow 里补回。
+func appWindowInfos(app: NSRunningApplication, axApp: AXUIElement) -> [WinInfo] {
+    var wins = windowInfos(pid: app.processIdentifier)
+    var av: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &av) == .success,
+          let axWins = av as? [AXUIElement] else { return wins }
+    let all = windowRecords()
+    for w in axWins {
+        guard let f = frame(w) else { continue }
+        let tt = attr(w, kAXTitleAttribute) ?? ""
+        for c in all {
+            if c.layer != 0 || c.w < 40 || c.h < 40 { continue }
+            if abs(c.x - f.x) > 3 || abs(c.y - f.y) > 3 || abs(c.w - f.w) > 3 || abs(c.h - f.h) > 3 { continue }
+            if !wins.contains(where: { $0.id == c.id }) {
+                wins.append(WinInfo(id: c.id, ownerPid: c.ownerPid, title: c.title.isEmpty ? tt : c.title,
+                                    x: c.x, y: c.y, w: c.w, h: c.h, layer: c.layer, alpha: c.alpha, onscreen: c.onscreen))
+            }
+        }
+    }
+    return wins
+}
+
 let interactiveRoles: Set<String> = [
     "AXLink", "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox",
     "AXTextField", "AXTextArea", "AXMenuItem", "AXTab", "AXCell", "AXRow", "AXSlider", "AXToggle"
@@ -421,7 +443,7 @@ let interactiveRoles: Set<String> = [
 var walkRoot: AXUIElement = axApp
 var focusedWindow: WinInfo? = nil
 if let wid = windowIdOption {
-    guard let wi = windowInfos(pid: app.processIdentifier).first(where: { $0.id == wid }) else {
+    guard let wi = appWindowInfos(app: app, axApp: axApp).first(where: { $0.id == wid }) else {
         fail("窗口号 \(wid) 不是 \(appName) 的正常窗口（先用 ax windows \(appName) 看）")
     }
     focusedWindow = wi
