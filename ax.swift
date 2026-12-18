@@ -657,17 +657,20 @@ let isAuxiliary = { (a: NSRunningApplication) -> Bool in
 }
 let appCandidates = NSWorkspace.shared.runningApplications.filter { !isAuxiliary($0) }
 let wantedLower = appName.lowercased()
-guard let app = appCandidates.first(where: { ($0.bundleIdentifier ?? "") == appName })
+let pidOverride = Int32(appName)
+let resolvedApp: NSRunningApplication? = pidOverride != nil ? nil : appCandidates.first(where: { ($0.bundleIdentifier ?? "") == appName })
     ?? appCandidates.first(where: { ($0.localizedName ?? "") == appName })
     ?? appCandidates.first(where: { ($0.bundleIdentifier ?? "").lowercased() == "com.apple." + wantedLower })
     ?? appCandidates.first(where: { ($0.localizedName ?? "").lowercased().contains(wantedLower) })
     ?? appCandidates.first(where: { ($0.bundleIdentifier ?? "").lowercased().contains(wantedLower) })
-else {
-    fail("没找到正在运行的 App：\(appName)（用 App 的显示名，比如「抖音」「ChatGPT」）")
+if pidOverride == nil && resolvedApp == nil {
+    fail("没找到正在运行的 App：\(appName)（用 App 的显示名，比如「抖音」「ChatGPT」；也可以直接写数字 PID）")
 }
+let app = resolvedApp ?? NSWorkspace.shared.frontmostApplication ?? NSRunningApplication.current
+let appPid: pid_t = pidOverride ?? app.processIdentifier
 
 if mode == "windows" {
-    let wins = appWindowInfos(app: app, axApp: AXUIElementCreateApplication(app.processIdentifier))
+    let wins = appWindowInfos(app: app, axApp: AXUIElementCreateApplication(appPid))
     if jsonOnly {
         let js = wins.map { w -> String in
             "{\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"x\":\(w.x),\"y\":\(w.y),\"w\":\(w.w),\"h\":\(w.h),\"onscreen\":\(w.onscreen ? "true" : "false"),\"layer\":\(w.layer)}"
@@ -678,9 +681,9 @@ if mode == "windows" {
     }
     exit(0)
 }
-let axApp = AXUIElementCreateApplication(app.processIdentifier)
+let axApp = AXUIElementCreateApplication(appPid)
 if latestWindowFlag {
-    let fp = latestWindowFilePath(app.processIdentifier)
+    let fp = latestWindowFilePath(appPid)
     guard let txt = try? String(contentsOfFile: fp, encoding: .utf8), let n = UInt32(txt.trimmingCharacters(in: .whitespacesAndNewlines)) else {
         fail("还没有 --follow 记下的新窗口；先运行一次 click --follow")
     }
@@ -717,7 +720,7 @@ func frame(_ el: AXUIElement) -> (x: Double, y: Double, w: Double, h: Double)? {
 
 // 有些 App 的窗口由另一个 helper 进程拥有（如 系统设置/隐私与安全）；用 AXWindow 的 frame 去全量 CGWindow 里补回。
 func appWindowInfos(app: NSRunningApplication, axApp: AXUIElement) -> [WinInfo] {
-    var wins = windowInfos(pid: app.processIdentifier)
+    var wins = windowInfos(pid: appPid)
     var av: CFTypeRef?
     guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &av) == .success,
           let axWins = av as? [AXUIElement] else { return wins }
@@ -787,7 +790,7 @@ func doFollow(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindo
     }
     let frontAfter = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
     let strong = news.filter { w in
-        if w.ownerPid == app.processIdentifier { return true }
+        if w.ownerPid == appPid { return true }
         if w.ownerPid == frontBefore || w.ownerPid == frontAfter { return true }
         return isMainOrFocusedWindow(w)
     }
@@ -856,7 +859,7 @@ func sendKeyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, app: NSRun
     guard let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down) else { fail("创建键盘事件失败") }
     e.flags = flags
     e.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
-    if global { e.post(tap: .cghidEventTap) } else { e.postToPid(app.processIdentifier) }
+    if global { e.post(tap: .cghidEventTap) } else { e.postToPid(appPid) }
 }
 func sendKeyboardCombo(code: CGKeyCode, flags: CGEventFlags, app: NSRunningApplication, global: Bool) {
     sendKeyEvent(code, down: true, flags: flags, app: app, global: global)
@@ -873,7 +876,7 @@ func prepareKeyboardTarget() {
         usleep(180_000)
         return
     }
-    if NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != appPid {
         app.activate(options: [])
         usleep(260_000)
         if !jsonOnly { print("注意：没传 --window，已激活 \(appName) 到前台（键盘事件只到前台）") }
@@ -1015,7 +1018,7 @@ func treeJSON() -> String {
 walk(walkRoot, 0)
 
 let snapSig = stableHash(items.map { "\($0.role)|\($0.name)|\($0.x)|\($0.y)|\($0.w)|\($0.h)" }.joined(separator: "\n"))
-let snapPath = NSTemporaryDirectory() + "ax-snap-\(app.processIdentifier)-\(focusedWindow?.id ?? 0).txt"
+let snapPath = NSTemporaryDirectory() + "ax-snap-\(appPid)-\(focusedWindow?.id ?? 0).txt"
 if let prev = try? String(contentsOfFile: snapPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty, prev != snapSig {
     fputs("ax: 提示：界面自上次读后变过，旧 ref 可能已失效，请重新 --refs\n", stderr)
 }
@@ -1252,7 +1255,7 @@ case "waitfor":
     var found = findItems(name: needle, role: roleFilter).first
     if found == nil {
         var obs: AXObserver?
-        if AXObserverCreate(app.processIdentifier, axWaitCallback, &obs) == .success, let ob = obs {
+        if AXObserverCreate(appPid, axWaitCallback, &obs) == .success, let ob = obs {
             let notes: [String] = [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification, kAXFocusedUIElementChangedNotification, kAXValueChangedNotification, kAXTitleChangedNotification, kAXLayoutChangedNotification, kAXSelectedTextChangedNotification, kAXApplicationActivatedNotification, kAXWindowMovedNotification]
             for n in notes { _ = AXObserverAddNotification(ob, axApp, n as CFString, nil) }
             CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(ob), .defaultMode)
