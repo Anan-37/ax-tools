@@ -8,22 +8,23 @@ English | [中文](README.zh-CN.md)
 
 ## Quick start (30 seconds)
 
-```bash
-# 1. Get ax: download from [Releases](../../releases) (ax + axcheck), or build it
-swiftc -O ax.swift -o ax              # needs Command Line Tools, not Xcode
+**Get the binaries:** download `ax` and `axcheck` from [Releases](../../releases), or build `ax` with `swiftc -O ax.swift -o ax` (needs Command Line Tools, not Xcode).
 
-# 2. Check the app is readable through Accessibility, then read it
+```bash
+chmod +x ax axcheck
+
+# 1. Check the app is readable through Accessibility, then read it
 ./axcheck Safari                       # "AX 可读（N 行）" → good to go
 ./ax Safari --refs                     # JSON list: ref, role, name, x/y/w/h
 
-# 3. Find an element, click it, confirm the screen changed
+# 2. Find an element, click it, confirm the screen changed
 ./ax find Safari 登录                  # prints a ref
 ./ax click Safari 登录 --verify        # clicks and waits for the text to change
 ```
 
 If macOS refuses to run the downloaded binary (“unidentified developer”), clear the quarantine flag: `xattr -d com.apple.quarantine ./ax`.
 
-Only tested on **macOS arm64 (Apple Silicon)**; Intel is untested. This README matches commit `a1598ea` — there is no `--version` flag yet.
+Only tested on **macOS arm64 (Apple Silicon)**; Intel is untested. There is no `--version` flag yet — quote the commit SHA (or release tag) when reporting an issue.
 
 ## Permissions
 

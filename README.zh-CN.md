@@ -8,22 +8,23 @@ AppleScript 读不进去的地方它也能读：抖音、ChatGPT 这类 WebView 
 
 ## 30 秒上手
 
-```bash
-# 1. 拿二进制：去 [Releases](../../releases) 下载 ax + axcheck，或自己编译
-swiftc -O ax.swift -o ax              # 要命令行工具，不用 Xcode
+**拿二进制：** 去 [Releases](../../releases) 下载 `ax` 和 `axcheck`，或者自己编译 `ax`：`swiftc -O ax.swift -o ax`（要命令行工具，不用 Xcode）。
 
-# 2. 看这个 App 的界面是不是对辅助功能开放，再读它
+```bash
+chmod +x ax axcheck
+
+# 1. 看这个 App 的界面是不是对辅助功能开放，再读它
 ./axcheck Safari                       # 「AX 可读（N 行）」→ 能用
 ./ax Safari --refs                     # JSON：ref / role / name / x,y,w,h
 
-# 3. 找一个元素，点它，确认界面变了
+# 2. 找一个元素，点它，确认界面变了
 ./ax find Safari 登录                  # 输出 ref
 ./ax click Safari 登录 --verify        # 点下去，等界面文字变化
 ```
 
 如果 macOS 拦着不让运行下载的二进制（「来自身份不明的开发者」），清掉隔离标记：`xattr -d com.apple.quarantine ./ax`。
 
-只在 **macOS arm64（Apple Silicon）** 实测，Intel 没测过。这份 README 对应 commit `a1598ea`，暂时没有 `--version`。
+只在 **macOS arm64（Apple Silicon）** 实测，Intel 没测过。暂时没有 `--version`；报问题时请附上 commit SHA 或 Release 标签。
 
 ## 权限
 
