@@ -1,113 +1,138 @@
 # ax
 
-macOS 辅助功能小工具：**读、找、点**任意 App 的界面元素。一个二进制，无依赖（Swift 编译，系统框架即可）。
+**The eyes and hands for AI agents on macOS** — a zero-dependency Swift CLI that reads, finds, clicks and verifies UI elements in any app.
 
-适合让 agent / 脚本「看懂」App 界面并操作它——尤其是抖音、ChatGPT 这类 WebView 界面（AppleScript 读不进去），浏览器里的网页元素也能读（`./ax Safari`）。
+It reaches where AppleScript cannot look: WebView interfaces such as Douyin and ChatGPT, and web pages inside a browser (`./ax Safari`). One binary; only the macOS system frameworks are used.
 
-## 用法
+English | [中文](README.zh-CN.md)
 
-```bash
-./ax <App>              # 读当前窗口的文本（每行文本，菜单除外），浏览器则读当前网页
-./ax <App> --refs       # 读 JSON：每项带 ref、role、文本、坐标
-./ax <App> --tree       # 读缩进的完整层级树（加 --json 得 nodes: depth/role/name/ref）
-./ax <App> --menus      # 连菜单栏一起读
-./ax <App> --limit 500  # 最多收集 500 个可点元素（默认 3000）
-./ax find <App> <名字> [--role AXLink]   # 按名字/角色找元素，输出 ref
-./ax click <App> <ref|名字> [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--no-restore] [--json]
-./ax click-at <App> <x> <y> [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--double] [--right] [--json]
-./ax type <App> <文本> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--json]   # 打字；中文走剪贴板+⌘V，随后还原剪贴板
-./ax key <App> <组合> [--window <号>] [--verify [--wait ms] [--expect 文] [--expect-not 文]] [--json]   # 例：ax key Safari cmd+l / ax key 计算器 return
-./ax keydown <App> <组合> [--window <号>] [--json]   # 按住不松（例 shift+a），之后 ax keyup 同一个组合松开
-./ax mousedown | mouseup [--right|--middle] [--at <x> <y>] [--json]   # 在当前指针处按住/松开鼠标（全局逻辑坐标）
-./ax apps [--json] | ./ax launch|activate|show <App> [--json]   # 列运行 App / 打开 / 置前 / 取消最小化+置前
-./ax actions <App> <ref|名字> [--window <号>] [--json]   # 列该元素原生的 AX actions（如 AXPress / AXShowMenu）
-./ax action <App> <ref|名字> <AXAction> [--window <号>] [--verify] [--json]   # 执行一个原生 AX action
-./ax setval <App> <ref|名字> <文本> [--window <号>] [--verify] [--json]   # 直接写 AXValue（只对可写控件有效）
-./ax select <App> <ref|名字> <文本> [--prefix 文] [--suffix 文] [--cursor before|after] [--window <号>] [--json]   # 默认选第一次出现；--prefix/--suffix 限定上下文（要把空格一起写）；--cursor 设 0 长光标
-./ax at <App> <x> <y> [--window <号>] [--json]   # 这个坐标下是什么 AX 元素；--window 时 x,y 是窗口截图 px
-./ax waitfor <App> <文字> [--window <号>] [--timeout ms] [--role AX...] [--json]   # 等元素出现，默认最多 5000ms
-./ax hover <App> <ref|名字> [--window <号>] [--json]       # 把鼠标移到元素中心悬停（指针留那，不自动恢复）
-./ax ocr <图片> [--json] | ./ax ocr --window <号> [--json]  # Vision OCR 一步：--window 会先截图；文字+框坐标
-./ax pos                          # 打印光标坐标
-./ax move <x> <y>                 # 移动光标
-./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] [--window <号>]   # 从 A 拖到 B；加 --window 时坐标是窗口截图 px
-./ax scroll <dy> [--at <x> <y>] [--window <号>]   # 滚轮，负数向下；--window 时 --at 是窗口截图 px，不给 --at 滚窗口中心
-./ax windows <App> [--json]        # 列该 App 的窗口（窗口号/在屏/位置大小/标题）
-./ax shot [<path>] [--window <号>]  # 截全屏；--window 只截指定窗口（无阴影）
-./ax <App> --window <号> [--refs]  # 只读这个窗口的界面树（find/click/--verify 同样可加 --window）
-./ax click-at <App> <x> <y> --window <号>  # x,y 是窗口截图的像素坐标（0,0 在左上）
-./ax grid [<path>]                # 截全屏并叠加坐标网格（100pt 一格，带刻度），看图直接报坐标
-./ax scale                        # 主屏逻辑尺寸 / 缩放比 / 像素尺寸（截图坐标换算用）
-./ax -h                           # 用法一览
-```
-
-- `App` 用显示名，如 `抖音`、`ChatGPT`
-- select 的 --prefix/--suffix 是严格紧邻的上下文（含空格；例 --prefix 'alpha '）；--cursor before|after 设 0 长选区。keydown/keyup 要写同一个组合（如 shift+a），分开打 keydown shift 再 keydown a 不会被识别为 Shift+a。mousedown/mouseup 是全局鼠标，用当前光标位置或 --at；不涉及 --window。apps/launch/activate/show 是 App 级操作；launch 调 /usr/bin/open -a（本地化显示名如「预览」可能不识，用可被 LaunchServices 接受的 App 名如 Preview）。
-- `--window <号>`：先用 `./ax windows <App>` 拿窗口号。读树、find、click、click-at、verify、type、key 都被限制在这一个窗口；窗口号不是这个 App 的会直接报错。`drag` / `scroll` 也支持 --window（此时坐标是窗口截图像素；scroll 不给 --at 就用窗口中心）。
-- click / click-at 默认自动找新窗：点前记窗口号，点后每 40ms 看一次、最多等 500ms（--follow-wait <毫秒> 可调，0–5000）；同 App 和跨 App 新窗都看，会打印 `→ 新窗口 #号 《标题》 所属App`。**只有 1 个可信候选**（同 App、点前/点后的前台 App、或该 App 的主/焦点窗口）才把 latest 写给新窗所属 App 的 `--window latest`；多个候选或都不可信时只打印候选，不写 latest。`--no-follow` 关闭；跨 App 新窗若 500ms 后才出会漏（可把 --follow-wait 调大）。
-- `shot --window <号>` 的输出会打印 `frame=… pt image=… px scale=…`；`click-at --window` 吃的是这张窗口截图的像素坐标，工具自己换算，不用再除 2（Retina）。`shot` 窗口截图用 `screencapture -o -l`（无阴影）。
-- `ax windows` 只列普通（layer 0）、至少 40×40 的窗口，`在屏` 列是 on/off；--json 输出 `{"windows":[...]}`。
-- `click` 物理点击元素中心（CGEvent），点完默认把光标挪回原处
-- `type` 通过剪贴板粘贴文本（中英文都可以，原剪贴板会还回去）；`key` 按一次键或快捷键，修饰键支持 cmd / shift / ctrl / alt(opt) / fn，用 `+` 连接（如 `cmd+shift+t`），键名有 a-z、0-9、return、tab、space、esc、delete、方向键、F1-F12 等。
-- `type` / `key` 传了 `--window` 会先让它到前台、设为 Main/Focused 窗口并 AXRaise，再送键盘；TextEdit 双文档下用 --window 分别投向两个窗口实测都能准确落到目标。不传则把该 App 激活到前台再发。
-- `--verify` 点完后轮询重读界面（每 100ms 一次）：默认等到文本变了就 ok；用 `--expect <文字>` 等它出现、`--expect-not <文字>` 等它消失（可多次，全部满足才算 ok）。JSON 的 verify 对象有 `ok` / `changed` / `added` / `removed`
-- `--no-restore` 不恢复光标（`click` / `drag` 都支持）
-- `--json` 只输出一行 JSON（`click` 输出元素 JSON，`click-at` 输出点击结果 JSON），便于脚本解析；默认 follow 的 `follow` 对象和 `--verify` 的 `verify` 对象也合并在这同一个 JSON 对象里（不再多打一行）。
-- `--wait ms` 配合 `--verify`：最长等多少毫秒（轮询，满足即刻返回），默认 800；到点不满足则 `ok:false` 且进程 exit 1。`--expect` 自动带上 verify
-- `actions` / `action` 是原生的 AX action 接口（AXUIElementCopyActionNames / AXUIElementPerformAction）：能不能做取决于该控件支持哪些 action。`setval` 直接写 AXValue，失败多半是只读/不可写，可改用 `type`；`select` 改 AXSelectedTextRange 并回读 AXSelectedText 验证。
-- **ref 不是永久快照**：每次调用都会重新走树，ref 是遍历序号。树没变（例如 find 完立刻 actions/click）时可以接着用；界面变了就要重新 `--refs` / `find`，旧 ref 可能对到别的元素（同 CUA 的 stale snapshot）。现在每次读都会算元素签名存 `/tmp/ax-snap-<pid>-<窗口>.txt`，下次发现界面变过会在 stderr 打 `ax: 提示：界面自上次读后变过，旧 ref 可能已失效，请重新 --refs`；`--refs --json` 也多了 `snapshot` 字段（hash）。
-- `at` 调 AXUIElementCopyElementAtPosition 返回该点下的元素 role/subrole/name/actions/框（--window 时坐标按窗口截图 px 换算，逻辑同 click-at）；元素碰不到就 exit 1。
-- `waitfor` 先立即查一次；没有就给该 App 挂 AXObserver（窗口创建/焦点/值/标题/布局/选中文本/激活/移动等通知），收到通知就从当前窗口重新 walk 找名字包含给定文字的项；同时每 0.2s 醒一次。--timeout 默认 5000ms；找到输出 item JSON 加 found/waitedMs/ok，超时 exit1 并（--json 时）输出 found:false/ok:false/timeout:true。
-- `hover` 只移动真实鼠标并发 mouseMoved 到元素中心，**不会自动挪回去**（不然悬停就没了）；需要的话自己 `./ax move x y`。`ocr` 走系统 Vision，中英识别；--window 一步会先截该窗口到 `/tmp/ax-ocr-<号>.png` 再识别；--json 每行有 text/confidence/x/y/w/h（x/y 是图片像素坐标，w/h 是框）。
-- `--double` / `--right` 只在 `click-at` 生效：双击 / 右键
-- `drag --verify` 用「拖前/拖后截图像素对比」判断有没有变化，是近似值
-- 权限：读和点要「辅助功能」；`pos/move/drag/scroll` 要「输入监控」或「辅助功能」（系统设置 → 隐私与安全性）；`shot` 要「屏幕录制」
-
-## 已知情况
-
-- 只输出一行 `AXApplication :: <名字>`、没有窗口内容时，多半是那个窗口被最小化了，AX 不暴露最小化窗口；先点开窗口再读。
-- `click-at`、`drag`、`scroll` 动的是**真实鼠标**：点错/拖错地方会真的生效，按坐标操作前先确认位置。
-- FlClash 这类 Flutter 应用不向辅助功能暴露控件（`--refs` 为空），只能按坐标点。
-- Retina 屏上 ax 用的是逻辑点（如 1470x956），全屏截图是物理像素（如 2940x1912）：要按截图上量到的像素点，先 `./ax scale` 拿缩放比（一般是 2）再除。**窗口模式不用手算**：`./ax shot <path> --window <号>` 会打印 pixel scale，`click-at <App> <x> <y> --window <号>` 直接用窗口截图的像素坐标（0,0=图左上）。
-- 浏览器里读得到网页元素（`./ax Safari`），读不到「网页外面」的系统界面。
-- `grid` 截图的刻度是逻辑点（与 `click`/`click-at` 的坐标同一套），看图找格子直接报数就行，不用再除缩放比。
-
-## 编译
+## Quick start (30 seconds)
 
 ```bash
-swiftc -O ax.swift -o ax
+# 1. Get ax: download from [Releases](../../releases) (ax + axcheck), or build it
+swiftc -O ax.swift -o ax              # needs Command Line Tools, not Xcode
+
+# 2. Check the app is readable through Accessibility, then read it
+./axcheck Safari                       # "AX 可读（N 行）" → good to go
+./ax Safari --refs                     # JSON list: ref, role, name, x/y/w/h
+
+# 3. Find an element, click it, confirm the screen changed
+./ax find Safari 登录                  # prints a ref
+./ax click Safari 登录 --verify        # clicks and waits for the text to change
 ```
 
-没有 Xcode 也能编译（只装命令行工具即可）。
+If macOS refuses to run the downloaded binary (“unidentified developer”), clear the quarantine flag: `xattr -d com.apple.quarantine ./ax`.
 
-## 示例
+Only tested on **macOS arm64 (Apple Silicon)**; Intel is untested. This README matches commit `a1598ea` — there is no `--version` flag yet.
+
+## Permissions
+
+In System Settings → Privacy & Security:
+
+- reading and clicking → **Accessibility**
+- `pos` / `move` / `drag` / `scroll` → **Input Monitoring** or **Accessibility**
+- `shot` → **Screen Recording**
+
+Grant it to the terminal (or other host app) you run `ax` from, then restart that app.
+
+## Examples
 
 ```bash
-./ax 抖音                                  # 看当前页面文本
-./ax find 抖音 推荐                        # 找到「推荐」链接的 ref
-./ax click 抖音 推荐 --verify              # 点击并确认页面切换
-./ax click-at 抖音 301 210 --verify        # 按坐标点击
-./ax scroll -600 --at 800 500              # 在指定位置向下滚一屏
-./ax shot /tmp/screen.png                  # 截全屏
+./ax 抖音                                  # read the current window's text
+./ax find 抖音 推荐                        # find the “推荐” link and print its ref
+./ax click 抖音 推荐 --verify              # click it and confirm the page changed
+./ax click-at 抖音 301 210 --verify        # click by coordinate
+./ax scroll -600 --at 800 500              # scroll down one screen at that point
+./ax shot /tmp/screen.png                  # full-screen screenshot
 ```
 
-## 许可
+## Command reference
 
-个人自用。
+```bash
+./ax <App>              # read the current window's text (one text line per item, menus excluded); in a browser, the current page
+./ax <App> --refs       # JSON: each item has ref, role, name, x, y, w, h
+./ax <App> --tree       # indented full UI tree (add --json for nodes: depth/role/name/ref)
+./ax <App> --menus      # read the menu bar too
+./ax <App> --limit 500  # collect at most 500 clickable elements (default 3000)
+./ax find <App> <name> [--role AXLink]   # find an element by name/role and print its ref
+./ax click <App> <ref|name> [--verify [--wait ms] [--expect text] [--expect-not text]] [--no-restore] [--json]
+./ax click-at <App> <x> <y> [--verify [--wait ms] [--expect text] [--expect-not text]] [--double] [--right] [--json]
+./ax type <App> <text> [--window <id>] [--verify [--wait ms] [--expect text] [--expect-not text]] [--json]   # type; CJK goes via clipboard + Cmd-V, then the clipboard is restored
+./ax key <App> <combo> [--window <id>] [--verify [--wait ms] [--expect text] [--expect-not text]] [--json]   # e.g. ax key Safari cmd+l / ax key 计算器 return
+./ax keydown <App> <combo> [--window <id>] [--json]   # hold a key (e.g. shift+a); later release with ax keyup on the same combo
+./ax mousedown | mouseup [--right|--middle] [--at <x> <y>] [--json]   # hold/release the mouse at the current pointer (global logical coordinates)
+./ax apps [--json] | ./ax launch|activate|show <App> [--json]   # list running apps / open / bring to front / unminimise + bring to front
+./ax actions <App> <ref|name> [--window <id>] [--json]   # list the element's native AX actions (e.g. AXPress / AXShowMenu)
+./ax action <App> <ref|name> <AXAction> [--window <id>] [--verify] [--json]   # perform a native AX action
+./ax setval <App> <ref|name> <text> [--window <id>] [--verify] [--json]   # write AXValue directly (writable controls only)
+./ax select <App> <ref|name> <text> [--prefix text] [--suffix text] [--cursor before|after] [--window <id>] [--json]   # first occurrence by default; --prefix/--suffix narrow the context (include the spaces); --cursor sets a zero-length cursor
+./ax at <App> <x> <y> [--window <id>] [--json]   # what AX element is at this point; with --window, x,y are window screenshot px
+./ax waitfor <App> <text> [--window <id>] [--timeout ms] [--role AX...] [--json]   # wait for an element to appear, default 5000 ms
+./ax hover <App> <ref|name> [--window <id>] [--json]   # move the mouse to the element centre and hover (the pointer stays there)
+./ax ocr <image> [--json] | ./ax ocr --window <id> [--json]   # Vision OCR in one step: --window screenshots first; text + box coordinates
+./ax pos                          # print the cursor position
+./ax move <x> <y>                 # move the cursor
+./ax drag <x1> <y1> <x2> <y2> [--no-restore] [--verify] [--window <id>]   # drag from A to B; with --window, coordinates are window screenshot px
+./ax scroll <dy> [--at <x> <y>] [--window <id>]   # mouse wheel, negative = down; with --window, --at is window screenshot px; without --at it scrolls at the window centre
+./ax windows <App> [--json]        # list that app's windows (id / on-screen / position and size / title)
+./ax shot [<path>] [--window <id>]  # full-screen screenshot; --window captures just that window (no shadow)
+./ax <App> --window <id> [--refs]  # read the UI tree of this window only (find/click/--verify also accept --window)
+./ax click-at <App> <x> <y> --window <id>  # x,y are window screenshot pixel coordinates (0,0 top-left)
+./ax grid [<path>]                # screenshot with a coordinate grid overlay (100pt cells, with labels) — read coordinates straight off it
+./ax scale                        # main screen logical size / scale factor / pixel size (for screenshot coordinate conversion)
+./ax -h                           # usage overview
+```
 
-## 先判断：该不该用 AX
+## Notes
 
-操作任何 App 之前，先跑 `./axcheck <App>`：
+- `App` is the display name (e.g. `抖音`, `ChatGPT`). `select`'s `--prefix` / `--suffix` are strictly adjacent context, including spaces (e.g. `--prefix 'alpha '`); `--cursor before|after` sets a zero-length cursor. `keydown` / `keyup` must use the same combo (e.g. `shift+a`): sending `keydown shift` then `keydown a` is not recognised as Shift+A. `mousedown` / `mouseup` act on the global mouse at the current pointer or at `--at`; they do not take `--window`. `apps` / `launch` / `activate` / `show` are app-level; `launch` calls `/usr/bin/open -a` (localised names such as 预览 may not resolve — use the name LaunchServices accepts, e.g. Preview).
+- `--window <id>`: get an id from `./ax windows <App>`. Reading the tree, `find`, `click`, `click-at`, `--verify`, `type` and `key` are all restricted to that window; a window id that does not belong to this app is an error. `drag` / `scroll` also accept `--window` (coordinates are then window screenshot pixels; `scroll` without `--at` scrolls at the window centre).
+- `click` / `click-at` automatically look for a new window: record window ids before the click, then check every 40 ms for up to 500 ms (tune with `--follow-wait <ms>`, 0–5000). Both same-app and cross-app new windows are checked; it prints `→ 新窗口 #<id> 《title》 <App>`. **Only a single trusted candidate** (same app, the foreground app before/after the click, or the app's main/focused window) is written to that app's `--window latest`; with several candidates, or none trusted, it only prints candidates and does not set `latest`. `--no-follow` turns this off. A cross-app window that appears only after 500 ms will be missed (raise `--follow-wait`).
+- `shot --window <id>` prints `frame=… pt image=… px scale=…`; `click-at --window` takes pixel coordinates from that window screenshot and converts them itself — no need to divide by 2 on Retina. Window shots use `screencapture -o -l` (no shadow).
+- `ax windows` lists only normal (layer 0), at-least-40×40 windows; the on-screen column is on/off; `--json` gives `{"windows":[...]}`.
+- `click` physically clicks the centre of the element (CGEvent); after the click it moves the cursor back by default.
+- `type` enters text through the clipboard (Chinese and English both work; the old clipboard is restored). `key` presses a key or shortcut — modifiers `cmd` / `shift` / `ctrl` / `alt(opt)` / `fn`, joined with `+` (e.g. `cmd+shift+t`). Key names include a–z, 0–9, return, tab, space, esc, delete, arrows, F1–F12 and so on.
+- `type` / `key` with `--window` first bring the window to the front, make it the Main/Focused window and AXRaise it, then send the keys; tested on two TextEdit documents — `--window` hit the intended one each time. Without `--window`, the app is activated first.
+- `--verify` re-reads the UI after an action (polling every 100 ms): by default it is ok once the text changes; `--expect <text>` waits for text to appear, `--expect-not <text>` for text to disappear (can be repeated; all must be satisfied). The JSON `verify` object has `ok` / `changed` / `added` / `removed`.
+- `--no-restore` leaves the cursor where it is (supported by `click` / `drag`).
+- `--json` prints one line of JSON (the element JSON for `click`; the click result for `click-at`) for scripts. The default `follow` object and the `--verify` object are merged into that same JSON object (no extra line).
+- `--wait <ms>` with `--verify`: maximum wait in milliseconds (polling, returns as soon as satisfied), default 800. On timeout, `ok:false` and exit 1. `--expect` implies `--verify`.
+- `actions` / `action` are the native AX action interfaces (AXUIElementCopyActionNames / AXUIElementPerformAction): what works depends on the actions the control supports. `setval` writes AXValue directly; failure usually means it is read-only — use `type` instead. `select` sets AXSelectedTextRange and reads back AXSelectedText to verify.
+- **A ref is not a permanent snapshot**: every invocation walks the tree again, and a ref is a traversal index. If the tree has not changed (e.g. `find` then immediately `actions` / `click`) you can reuse it; if the UI has changed, re-run `--refs` / `find` — an old ref may point at a different element (like a stale CUA snapshot). Every read stores element signatures in `/tmp/ax-snap-<pid>-<window>.txt`; when the UI has changed since the last read, stderr prints `ax: 提示：界面自上次读后变过，旧 ref 可能已失效，请重新 --refs`; `--refs --json` also gains a `snapshot` field (hash).
+- `at` calls AXUIElementCopyElementAtPosition and returns the element under that point (role / subrole / name / actions / frame; with `--window`, coordinates are window screenshot pixels, same as `click-at`); exit 1 if no element is there.
+- `waitfor` checks once immediately; if nothing matches it attaches an AXObserver to the app (window created / focus / value / title / layout / selected text / activation / move notifications) and re-walks the current window looking for an item whose name contains the text; it also wakes every 0.2 s. `--timeout` defaults to 5000 ms. On success it prints the item JSON plus `found` / `waitedMs` / `ok`; on timeout exit 1 and (with `--json`) `found:false / ok:false / timeout:true`.
+- `hover` only moves the real mouse and sends `mouseMoved` to the element centre — it does **not** move back (that would end the hover); use `./ax move x y` yourself. `ocr` uses the system Vision framework (Chinese and English); with `--window` it first screenshots that window to `/tmp/ax-ocr-<id>.png`, then reads it; `--json` lines carry text / confidence / x / y / w / h (`x`/`y` are image pixel coordinates, `w`/`h` the box).
+- `--double` / `--right` apply only to `click-at`: double-click / right-click.
+- `drag --verify` compares screenshots before and after the drag to tell whether anything changed — approximate.
+- Window id ↔ AXWindow: first `_AXUIElementGetWindow` (a private API) grabs the AXWindow's CGWindowID; if that fails it falls back to matching frames within 30 pt. This keeps Stage Manager thumbnails (CG 101×139 pt vs AX 905×701 pt) paired correctly.
 
-- 输出「AX 可读（N 行）」→ 直接用 `./ax <App>` 读、`find`/`click` 操作
-- 输出「AX 只有 N 行 / AX 超时」→ 这个 App 读不到，改用截图 + OCR（`ax shot` 或系统截图），Electron 应用可以带 `--force-renderer-accessibility` 重开试试：
+## Known issues
+
+- If you only get the line `AXApplication :: <name>` and no window content, the window is probably minimised — AX does not expose minimised windows; bring it to the front first.
+- `click-at`, `drag` and `scroll` move the **real mouse**: a wrong coordinate really happens. Confirm the position before a coordinate operation.
+- Flutter apps such as FlClash do not expose their controls to Accessibility (`--refs` is empty); click by coordinates.
+- Retina: `ax` uses logical points (e.g. 1470×956) while a full-screen screenshot is in physical pixels (e.g. 2940×1912). To use a pixel point measured on the screenshot, run `./ax scale` for the factor (usually 2) and divide. **Window mode needs no maths**: `./ax shot <path> --window <id>` prints pixel scale, and `click-at <App> <x> <y> --window <id>` takes window screenshot pixels directly (0,0 = image top-left).
+- In a browser you can read the web elements (`./ax Safari`), but not the system UI outside the page.
+- `grid` marks ticks in logical points (the same coordinate system as `click` / `click-at`): read the number off the grid and use it — no scale division.
+
+## Should you use AX at all?
+
+Before automating any app, run `./axcheck <App>`:
+
+- It prints `AX 可读（N 行）` → read with `./ax <App>`, operate with `find` / `click`.
+- `AX 只有 N 行` / `AX 超时` → this app cannot be read; use a screenshot + OCR (`ax shot` or the system screenshot tool). For Electron apps, try relaunching with `--force-renderer-accessibility`:
   `open -a <App> --args --force-renderer-accessibility`
+- Known: Chaoxing (学习通, Electron) can block `ax` for 60 seconds during startup; after signing in and settling it reads 400+ lines — do not judge it at launch.
 
-已知：学习通（Electron）启动阶段 `ax` 会卡 60 秒，登录并稳定后能读 400+ 行；所以别在刚启动时下结论。
-- 窗口号 ↔ AXWindow 的对应：先用 `_AXUIElementGetWindow`（私有 API）直接取 AXWindow 的 CGWindowID；失败才退回原来的 frame 差 ≤30 匹配。这样 Stage Manager 下缩略窗 CG 101×139pt / AX 905×701pt 也对得上。
-## 授权/日志（2026-12-19）
+## Safety: confirmations and logs
 
-- 不做按 App 的授权；普通点击/打字/按键直接执行。
-- 危险动作（target 文字含 发送/提交/发布/删除/清空/移除/付款/支付/购买/下单/转账/注销/解绑/重置/退出登录/举报/拉黑 等英文字，或你传了 --danger）**默认不执行**：exit 2，stdout 输出 {"ok":false,"blocked":"needs-confirmation","action":...,"app":...,"target":...,"hint":...}。Agent 在聊天里把这条动作发给用户确认；用户同意后，同一条命令加 --confirmed 重跑一次才执行。
-- --dialog：改弹 Mac 本地「ax 危险动作确认」对话框（允许一次/取消），只在人坐在电脑前时用；远程手机看不到。
-- 每次 click / click-at / type / key 都会写一行 JSONL 到 ~/Library/Logs/ax/actions.jsonl（ts, action, app, window, target, ok, verifyOk）；用 ./ax log [N] 看最近 N 条。只记本地，不上传。
+- There is no per-app authorisation prompt; ordinary clicks, typing and key presses run.
+- Dangerous actions (the target text contains 发送/提交/发布/删除/清空/移除/付款/支付/购买/下单/转账/注销/解绑/重置/退出登录/举报/拉黑 or the English equivalents, or you pass `--danger`) are **not run by default**: exit 2, stdout `{"ok":false,"blocked":"needs-confirmation","action":...,"app":...,"target":...,"hint":...}`. The agent should show this action to the user for confirmation; after the user agrees, re-run the same command with `--confirmed`.
+- `--dialog` shows a local macOS “ax dangerous action confirm” dialogue (Allow once / Cancel) instead — only for when a person is at the computer; a remote phone user cannot see it.
+- Every `click` / `click-at` / `type` / `key` appends one JSONL line to `~/Library/Logs/ax/actions.jsonl` (ts, action, app, window, target, ok, verifyOk); use `./ax log [N]` for the last N. Local only, never uploaded.
+
+## License and contributing
+
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 anan.
+
+Issues and PRs are welcome. This is a personal project, so there is no promised response time. Changes that do not break existing commands and explain themselves are welcome.
