@@ -153,8 +153,9 @@ if let first = argv.first, first == "-h" || first == "--help" {
   ./ax waitfor <App> <文字> [--window <号>] [--timeout ms] [--role AX...] [--json]  # 等元素出现；AXObserver 通知+0.2s fallback，默认5s
   # --verify 轮询最多 --wait ms（默认800，每100ms）：文本变了才 ok；--expect 文/--expect-not 文 等到出现/消失；超时 ok:false 退出1
   ./ax shot [<path>] [--window <号>]              # 只截该窗口（-o 无阴影）
-  ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口
-  # click/click-at 默认自动找新窗：点后最多 followWaitMs（默认500ms，每40ms）看同App+跨App新窗；只有1个可信候选(同App/前台/主窗)才记 latest，多个候选只列不记；--no-follow 可关；--follow-wait <ms> 调等待（0–5000）
+  ./ax <App> --window latest                       # 用上次 --follow 记下的新窗口（窗口已关会报错）
+  ./ax <App> --window prev                       # 上一次 --follow 的窗口（窗口已关会报错）
+  # click/click-at 默认自动找新窗：点后最多 followWaitMs（默认500ms，每40ms）看同App+跨App新窗；只有1个可信候选(同App/前台/主窗)才记 latest；旧的 latest 若还活着就存到 prev；多个候选只列不记；--no-follow 可关；--follow-wait <ms> 调等待（0–5000）
   ./ax <App> [--refs|--menus|--limit N]              读文本 / 可点元素
   ./ax find <App> <名字> [--role AXLink]             找元素
   ./ax click <App> <ref|名字> [--verify [--wait ms]] [--no-restore] [--json]
@@ -559,6 +560,7 @@ var clickX: Double? = nil
 var clickY: Double? = nil
 var windowIdOption: UInt32? = nil
 var latestWindowFlag = false
+var prevWindowFlag = false
 var followNewWindow = false
 var followAnyWindow = false
 var noFollow = false
@@ -598,8 +600,9 @@ while k < rest.count {
         if k + 1 < rest.count {
             let raw = rest[k + 1]; k += 1
             if raw == "latest" { latestWindowFlag = true }
+            else if raw == "prev" { prevWindowFlag = true }
             else if let n = UInt32(raw) { windowIdOption = n }
-            else { fail("--window 需要窗口号，或 latest（先用 ax windows <App> 看）") }
+            else { fail("--window 需要窗口号、latest 或 prev（先用 ax windows <App> 看）") }
         } else { fail("--window 需要窗口号（先用 ax windows <App> 看）") }
     case "--prefix":
         if k + 1 < rest.count { selectPrefix = rest[k + 1]; k += 1 } else { fail("--prefix 需要文字") }
@@ -682,10 +685,21 @@ if mode == "windows" {
     exit(0)
 }
 let axApp = AXUIElementCreateApplication(appPid)
-if latestWindowFlag {
-    let fp = latestWindowFilePath(appPid)
+if latestWindowFlag || prevWindowFlag {
+    let which = latestWindowFlag ? "latest" : "prev"
+    let fp = latestWindowFlag ? latestWindowFilePath(appPid) : previousWindowFilePath(appPid)
     guard let txt = try? String(contentsOfFile: fp, encoding: .utf8), let n = UInt32(txt.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-        fail("还没有 --follow 记下的新窗口；先运行一次 click --follow")
+        if latestWindowFlag {
+            fail("还没有 --follow 记下的新窗口；先运行一次 click --follow")
+        } else {
+            fail("还没有 --window prev 的记录；先 click 跟过一个新窗口")
+        }
+    }
+    guard let rec = windowRecords().first(where: { $0.id == n }) else {
+        fail("--window \(which) 指向的窗口 #\(n) 已经不在了；用 ax windows \(appName) 看还开着的窗口")
+    }
+    guard rec.ownerPid == appPid else {
+        fail("--window \(which) 指向的窗口 #\(n) 不属于这个 App（属于 pid \(rec.ownerPid)）；请用窗口所属的 App 名")
     }
     windowIdOption = n
 }
@@ -739,8 +753,16 @@ func appWindowInfos(app: NSRunningApplication, axApp: AXUIElement) -> [WinInfo] 
     }
     return wins
 }
+func axStateDirectory() -> String {
+    var d = ProcessInfo.processInfo.environment["AX_STATE_DIR"] ?? NSTemporaryDirectory()
+    if !d.hasSuffix("/") { d += "/" }
+    return d
+}
 func latestWindowFilePath(_ pid: Int32) -> String {
-    return NSTemporaryDirectory() + "ax-latest-window-\(pid).txt"
+    return axStateDirectory() + "ax-latest-window-\(pid).txt"
+}
+func previousWindowFilePath(_ pid: Int32) -> String {
+    return axStateDirectory() + "ax-prev-window-\(pid).txt"
 }
 
 func followAnyCandidates() -> [WinInfo] {
@@ -796,6 +818,13 @@ func doFollow(app: NSRunningApplication, axApp: AXUIElement, before: Set<CGWindo
     }
     if strong.count == 1 {
         let w = strong[0]
+        if let oldTxt = try? String(contentsOfFile: latestWindowFilePath(w.ownerPid), encoding: .utf8),
+           let old = UInt32(oldTxt.trimmingCharacters(in: .whitespacesAndNewlines)),
+           old != w.id,
+           let oldRec = windowRecords().first(where: { $0.id == old }),
+           oldRec.ownerPid == w.ownerPid {
+            try? String(old).write(toFile: previousWindowFilePath(w.ownerPid), atomically: true, encoding: .utf8)
+        }
         try? String(w.id).write(toFile: latestWindowFilePath(w.ownerPid), atomically: true, encoding: .utf8)
         let ownerName = NSRunningApplication(processIdentifier: w.ownerPid)?.localizedName ?? ""
         let j = "{\"found\":true,\"id\":\(w.id),\"title\":\"\(esc(w.title))\",\"owner\":\"\(esc(ownerName))\",\"ownerPid\":\(w.ownerPid),\"confidence\":\"strong\"}"
